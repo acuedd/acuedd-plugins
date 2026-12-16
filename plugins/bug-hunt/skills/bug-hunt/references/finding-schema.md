@@ -47,6 +47,7 @@ verdicts:
     reason: ""                          # required for REJECTED / NEEDS-HUMAN
     question: ""                        # NEEDS-HUMAN: the concrete question for the user
     severity: major
+    overturned: false                   # true when a refuted hypothesis was re-probed by the verifier and confirmed
 ```
 
 ## Final report: `EVIDENCE/report.yaml` and `EVIDENCE/report.md`

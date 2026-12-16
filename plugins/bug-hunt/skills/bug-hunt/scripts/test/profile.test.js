@@ -563,3 +563,50 @@ test('C10: the run cap fits a hunter, one relaunch and a verifier', () => {
   const b = profile(repo).config.budgets;
   assert.ok(b.run_max_minutes >= 2 * b.hunter_watchdog_minutes + b.verifier_watchdog_minutes);
 });
+
+// ------------------------------------------------------------ closure check acceptance
+test('N1: ordinary client code (Loader component, Redux actions, locale files) stays web', () => {
+  const repo = makeRepo({ 'package.json': { dependencies: { next: '15', 'react-dom': '19' } }, 'components/ui/Loader.tsx': 'x\n', 'store/actions.ts': 'x\n', 'src/locales/en/hr/actions.ts': 'x\n', 'db/schema-view.ts': 'x\n' }, {
+    'components/ui/Loader.tsx': `'use client';\nexport const Loader = () => <div className="w-[480px] animate-spin" />;\n`,
+    'store/actions.ts': 'export const setTotal = (amount, tenantId) => ({ type: "SET", amount, tenantId, price: 1, total: 2 });\n',
+    'src/locales/en/hr/actions.ts': 'export default { approve: "Approve", reject: "Reject" };\n',
+    'db/schema-view.ts': 'export const columns = ["amount", "price"];\n',
+  });
+  const p = profile(repo);
+  assert.equal(p.surfaces.backend, 0, JSON.stringify(p.surface_files.backend));
+  assert.ok(ids(p).includes('web-responsive') && ids(p).includes('web-state-data'));
+});
+
+test('N2: a spec whose PR cannot be resolved and whose branch is gone stops (unresolved-pr)', () => {
+  const repo = makeRepo({ 'package.json': { dependencies: { express: '4' } }, 'a.js': 'x\n', '.nybo/plans/s/status.yaml': 'status: shipped\nbranch: feat-gone\npr_url: https://github.com/o/r/pull/7\n' });
+  git(repo.dir, 'switch', '-q', '-c', 'other'); write(repo.dir, { 'b.js': 'y\n' }); git(repo.dir, 'add', '-A'); git(repo.dir, 'commit', '-qm', 'o');
+  const p = profile(repo, ['--spec', 's'], { withRange: false });
+  assert.equal(p.diff.source, 'unresolved-pr');
+  assert.equal(p.diff.files, 0);
+});
+
+test('N3: --init --merge never prints a config that does not load', () => {
+  for (const existing of ['app: {healthcheck: "http://localhost:1/x"}\n', 'design: {}\nlanguage: es\n', 'app:\n    healthcheck: "http://localhost:1/x"\n    base_url: "http://localhost:1"\n']) {
+    const repo = makeRepo({
+      'package.json': { scripts: { dev: 'next dev -p 4101' }, dependencies: { next: '15', 'react-dom': '19', '@radix-ui/react-dialog': '1' } },
+      'playwright.config.ts': "export default { use: { storageState: 'e2e/.auth/user.json' } };\n", 'DESIGN.md': '# d\n', '.bug-hunt.yaml': existing,
+    });
+    const r = runProfile(repo, ['--init', '--merge'], { withRange: false });
+    if (r.status === 0) assert.doesNotThrow(() => parseYaml(r.stdout), existing);
+    else { assert.equal(r.status, 3, existing); assert.match(r.stderr, /add these keys by hand/); }
+  }
+});
+
+test('closure minors: URLs with & and accents accepted; evidence_dir must be dedicated; .env unterminated quote does not swallow keys', () => {
+  let repo = makeRepo({ 'package.json': { dependencies: { next: '15', 'react-dom': '19' } }, '.bug-hunt.yaml': 'app:\n  base_url: "http://localhost:1/búsqueda?a=1&b=2"\n', 'a.tsx': 'x\n' }, { 'a.tsx': 'y\n' });
+  assert.equal(profile(repo).environment.app.base_url, 'http://localhost:1/búsqueda?a=1&b=2');
+  for (const v of ['.', '.git', 'src']) {
+    repo = makeRepo({ 'package.json': { dependencies: { express: '4' } }, '.bug-hunt.yaml': `evidence_dir: "${v}"\n`, 'a.js': 'x\n' }, { 'a.js': 'y\n' });
+    assert.equal(runProfile(repo).status, 2, v);
+  }
+  const { readEnv } = require('../lib/config');
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'bughunt-fx-')), '.env'); created.push(path.dirname(f));
+  fs.writeFileSync(f, 'U="never closed\nDB_HOST=localhost\nDB_PORT=3307\nX="a"\n');
+  const e = readEnv(f);
+  assert.equal(e.DB_HOST, 'localhost'); assert.equal(e.DB_PORT, '3307');
+});

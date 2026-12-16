@@ -1,7 +1,13 @@
 # Changelog
 
 ## bug-hunt 1.1.0 — 2026-12-16
-Fixes from two independent adversarial reviews (of 1.0.x and of a 1.1.0 candidate).
+Fixes from three independent adversarial reviews (of 1.0.x, of a 1.1.0 candidate, and a closure check).
+- Closure check: the server-file rule is narrow (route-folder `actions`/`loaders`, `*.server.*`, `+server`, `server/`)
+  and content decides (`"use client"` is always web) — Redux actions, loaders and locale files stay web; a spec whose PR
+  cannot be resolved falls back to its branch only if that branch exists; `--init --merge` re-validates its output
+  (exit 3 with a manual snippet instead of printing a broken file); URLs with `&` and non-ASCII paths accepted;
+  `evidence_dir` must be a dedicated folder; unterminated `.env` quotes stop at the next `KEY=` line; shallow-clone
+  warning.
 - Second review: server code in fullstack frameworks (Next server actions / ORM modules, SvelteKit `+server`) is
   backend; non-ASCII paths kept (`core.quotePath=false`); whole config sections type-checked and path settings confined
   to the repo; `--init --merge` inserts missing keys into an existing config (comments kept); default branch chosen by

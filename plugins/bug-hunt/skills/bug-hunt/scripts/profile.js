@@ -116,7 +116,8 @@ if (!diffSource && (!base || (!head && !worktree)) && prNum) {
       if (!base || !head) warnings.push(`PR #${prNum}: could not compute its diff locally (fetch failed?)`);
     }
   }
-  if (!diffSource) diffSource = (spec && spec.branch && safeRef(spec.branch)) ? null : 'unresolved-pr'; // a spec branch can still give the diff
+  const branchUsable = spec && spec.branch && safeRef(spec.branch) && (refExists(spec.branch) || refExists(`origin/${spec.branch}`));
+  if (!diffSource) diffSource = branchUsable ? null : 'unresolved-pr'; // an existing spec branch can still give the diff
 }
 const symbolicDefault = () => { const s = git('symbolic-ref', '-q', '--short', 'refs/remotes/origin/HEAD'); return refExists(s) ? s : null; };
 // Default branch = the candidate whose merge-base with the head is the NEAREST (a stale develop never wins over
@@ -132,7 +133,7 @@ const defBranch = (tip = 'HEAD') => {
   return best.r;
 };
 if (!diffSource && (!base || (!head && !worktree)) && spec && spec.branch) {
-  if (!safeRef(spec.branch)) warnings.push(`spec branch "${String(spec.branch).slice(0, 80)}" is not a valid ref; ignored`);
+  if (!safeRef(spec.branch)) { warnings.push('spec branch is not a valid ref; ignored'); spec.branch = null; }
   else {
     const b = refExists(spec.branch) ? spec.branch : (refExists(`origin/${spec.branch}`) ? `origin/${spec.branch}` : null);
     const d = b ? defBranch(b) : null;
@@ -140,6 +141,7 @@ if (!diffSource && (!base || (!head && !worktree)) && spec && spec.branch) {
     else warnings.push(`spec branch ${spec.branch} ${b ? 'has no default branch to compare with' : 'does not exist locally or on origin'}`);
   }
 }
+if (!diffSource && spec && spec.branch && (!base || (!head && !worktree)) && prNum) diffSource = 'unresolved-pr';
 if (!diffSource && isGit && (!base || (!head && !worktree))) {
   const d = defBranch(worktree ? 'HEAD' : (head || 'HEAD'));
   if (!base && !d) { warnings.push('no default branch found (develop/main/master/origin HEAD): pass --base <ref>'); diffSource = 'no-default-branch'; }
@@ -151,6 +153,8 @@ if (!diffSource && isGit && (!base || (!head && !worktree))) {
 }
 if (!diffSource) diffSource = opt('base') ? `args ${base}..${worktree ? 'WORKTREE' : head}` : 'none';
 if (defBranchNote) warnings.push(defBranchNote);
+if (isGit && git('rev-parse', '--is-shallow-repository') === 'true' && (!base || !changed_hint())) warnings.push('shallow clone: the merge-base may be missing; fetch more history (git fetch --unshallow) or pass --base');
+function changed_hint() { return base && (head || worktree) ? !!git('diff', '--name-only', '--end-of-options', base, ...(head && !worktree ? [head] : [])) : false; }
 const headIsWorktree = worktree && !!base;
 const headSha = headIsWorktree ? 'WORKTREE' : (head ? git('rev-parse', '--verify', '-q', '--end-of-options', `${head}^{commit}`) : '');
 if (base && !headIsWorktree && headSha && git('rev-parse', `${base}^{commit}`) === headSha) warnings.push('base and head are the same commit (are you on the default branch?): nothing to compare; pass --base, --pr or a spec');
@@ -260,11 +264,11 @@ const WEB_UI_NAME = /\.(component|page|layout|view|screen)\.[a-z]+$/i;
 const surfaces = { backend: [], web: [], mobile: [], shared: [], tests: [], other: [] };
 // Server-side code inside fullstack web frameworks (Next server actions / route handlers, SvelteKit +server, Remix
 // loaders/actions, "server-only" modules, ORM/DB access) is backend even though it lives in a web package.
-const SERVER_FILE = /(^|\/)\+(page|layout)?\.?server\.[a-z]+$|\.server\.[a-z]+$|(^|\/)(actions?|loaders?)\.[tj]sx?$|(^|\/)server\/|(^|\/)(db|database|prisma|repositories)\//i;
+const SERVER_FILE = /(^|\/)\+(page|layout)?\.?server\.[a-z]+$|\.server\.[a-z]+$|(^|\/)(app|src\/app|src\/routes|app\/routes)\/(.+\/)?(actions|loaders?)\.(ts|js)$|(^|\/)server\//;
 const SERVER_CONTENT = /^\s*['"]use server['"]|from\s+['"](server-only|@prisma\/client|drizzle-orm[^'"]*|mongoose|knex|typeorm|sequelize|pg|mysql2[^'"]*|better-sqlite3|@vercel\/postgres|@neondatabase\/[^'"]+)['"]|\bprisma\.\$?\w+|\bdb\.(select|insert|update|delete|query|transaction)\(/m;
 const CLIENT_CONTENT = /^\s*['"]use client['"]/m;
 const headContent = (f) => { if (headIsWorktree) return read(f); return headSha ? git('show', `${headSha}:${f}`).slice(0, 200000) : ''; };
-let contentChecks = 0;
+let contentChecks = 0; let contentSkipped = 0;
 for (const f of changed) {
   const kinds = kindsOf(f);
   if (TESTISH.test(f)) { surfaces.tests.push(f); continue; }
@@ -273,12 +277,20 @@ for (const f of changed) {
   if (/^(ios|android)\//.test(f) || /\.(dart|swift)$/.test(f) || (/\.kt$/.test(f) && kinds.includes('mobile'))
     || (kinds.includes('mobile') && !kinds.includes('web') && /\.(tsx|jsx|ts|js)$/.test(f))) surfaces.mobile.push(f);
   else if (BACKEND_PATH.test(f) && CODE.test(f) && !WEB_UI_NAME.test(f)) surfaces.backend.push(f);
-  else if (kinds.includes('web') && CODE.test(f) && /\.(ts|tsx|js|jsx|mjs|cjs)$/.test(f) && (SERVER_FILE.test(f) || (contentChecks++ < 300 && (() => { const c = headContent(f); return SERVER_CONTENT.test(c) && !CLIENT_CONTENT.test(c); })()))) surfaces.backend.push(f);
+  else if (kinds.includes('web') && /\.(ts|tsx|js|jsx|mjs|cjs)$/.test(f) && !UI.test(f.replace(/\.tsx$|\.jsx$/, '.ts')) && !WEB_UI_NAME.test(f) && (() => {
+    // Content decides when it is cheap: "use client" is always web; "use server" / server-only / ORM access is backend.
+    if (contentChecks >= 300) { contentSkipped++; return SERVER_FILE.test(f); }
+    contentChecks++;
+    const c = headContent(f);
+    if (CLIENT_CONTENT.test(c)) return false;
+    return SERVER_FILE.test(f) || SERVER_CONTENT.test(c);
+  })()) surfaces.backend.push(f);
   // In a package that ships a web app, anything else is web (API clients, hooks, components, client libs).
   else if (kinds.includes('web')) surfaces.web.push(f);
   else if (kinds.includes('backend')) surfaces.backend.push(f);
   else surfaces.shared.push(f);
 }
+if (contentSkipped) warnings.push(`${contentSkipped} files classified by path only (content check limited to 300 files)`);
 const hybrid = packages.some((p) => p.frameworks.includes('hybrid'));
 if (hybrid && surfaces.web.length && !surfaces.mobile.length) surfaces.mobile.push(...surfaces.web.filter((f) => UI.test(f)));
 const webUiChanged = surfaces.web.filter((f) => UI.test(f) || WEB_UI_NAME.test(f));
@@ -348,7 +360,7 @@ for (const l of diffText.split('\n')) {
   if (TESTISH.test(curFile) || !(CODE.test(curFile) || STYLE.test(curFile))) continue;
   if ((l.startsWith('+') || l.startsWith('-')) && !l.startsWith('+++') && !l.startsWith('---')) codeLines.push(l.slice(1));
 }
-const codeChanged = changed.filter((f) => !TESTISH.test(f) && (CODE.test(f) || STYLE.test(f)));
+const codeChanged = changed.filter((f) => !TESTISH.test(f) && !GENERATED.test(f) && (CODE.test(f) || STYLE.test(f)));
 const corpusOf = (files) => { const set = new Set(files); let cur = ''; const out = [];
   for (const l of diffText.split('\n')) { if (l.startsWith('diff --git ')) { cur = l.split(' b/')[1] || ''; continue; } if (set.has(cur) && (l.startsWith('+') || l.startsWith('-')) && !l.startsWith('+++') && !l.startsWith('---')) out.push(l.slice(1)); }
   return `${files.join('\n')}\n${out.join('\n')}`.toLowerCase(); };
@@ -486,13 +498,14 @@ const database = {
 if (needsDb && !database.bootstrap) warnings.push('database attacks selected but there is no way to create a disposable DB (set db.bootstrap in .bug-hunt.yaml); DB hypotheses will end up unproven');
 
 // A plain URL: no shell or quoting metacharacters at all (healthchecks never need them).
-const plainUrl = (s) => typeof s === 'string' && s.length < 500 && /^https?:\/\/[A-Za-z0-9._~:/?#\[\]@!%+=,*-]+$/.test(s);
+const plainUrl = (s) => typeof s === 'string' && s.length < 500 && /^https?:\/\/[\p{L}\p{N}._~:/?#\[\]@!%+=,*&-]+$/u.test(s);
 const probeUrl = (s) => (network && plainUrl(s) ? run('curl', ['-s', '-o', '/dev/null', '-m', '3', '-w', '%{http_code}', '--', s], root).startsWith('2') : null);
 const stackYaml = read('.nybo/foundation/stack.yaml');
 const healthcheck = cfg.app.healthcheck || (stackYaml.match(/healthcheck:\s*['"]?([^\n'"]+)/) || [])[1] || null;
 const safeHealth = healthcheck && plainUrl(healthcheck) ? healthcheck : null;
 if (healthcheck && !safeHealth) warnings.push('app.healthcheck is not a plain http(s) URL; ignored');
 const appUp = safeHealth ? probeUrl(safeHealth) : null;
+if (cfg.app.base_url && !plainUrl(cfg.app.base_url)) warnings.push('app.base_url is not a plain http(s) URL; ignored');
 const services = (cfg.app.services || []).filter((s) => {
   const ok = /^[\w.-]+$/.test(s.name) && plainUrl(s.healthcheck);
   if (!ok) warnings.push(`service "${String(s.name).slice(0, 40)}": invalid name or healthcheck URL; ignored`);
@@ -636,7 +649,13 @@ if (flag('init')) {
       const text = emit(sub, depth > 0 ? block.indent + 2 : 0);
       if (depth > 0) lines.splice(block.end, 0, ...text); else lines.push('', ...text);
     }
-    process.stdout.write(`${lines.join('\n')}\n`);
+    const merged = `${lines.join('\n')}\n`;
+    try { parseYaml(merged, 'merged'); } catch (e) {
+      process.stderr.write(`bug-hunt init: cannot merge into ${repoConfigPath} automatically (${e.message}); add these keys by hand:\n`);
+      process.stdout.write(`${emit(tree, 0).join('\n')}\n`);
+      process.exit(3);
+    }
+    process.stdout.write(merged);
     process.exit(0);
   }
   const header = repoConfigPath

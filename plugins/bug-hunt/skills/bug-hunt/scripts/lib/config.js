@@ -202,6 +202,7 @@ function validate(cfg, sourceOf) {
     if (type === 'str' && typeof v !== 'string') bad('must be a string');
     // Paths are confined to the repo: relative, no "..", no absolute paths, no ~.
     if (type === 'relpath' && (typeof v !== 'string' || /^[\/~]|^[A-Za-z]:|(^|[\/])\.\.([\/]|$)/.test(v) || /[\0\n]/.test(v))) bad('must be a path inside the repo (relative, without "..")');
+    if (p === 'evidence_dir' && typeof v === 'string' && (/^\.?\/?$|^\.git([\/]|$)/.test(v) || /^(src|app|lib|libs|apps|packages|components|pages|public|test|tests|node_modules|dist|build)\/?$/.test(v))) bad('must be a dedicated folder (not ".", .git or a source folder), e.g. .bug-hunt');
     // The probe folder is git-excluded and deleted at cleanup: it must be a dedicated, clearly-named folder.
     if (type === 'probedir' && (typeof v !== 'string' || !/^[A-Za-z0-9_.-]+$/.test(v) || !/bug[_-]?hunt/i.test(v))) bad('must be a single folder name containing "bughunt" (e.g. __bughunt__)');
     if (type === 'num' && (typeof v !== 'number' || !Number.isFinite(v) || v < (extra ?? -Infinity))) bad(`must be a number${extra !== undefined ? ` ≥ ${extra}` : ''}`);
@@ -257,7 +258,7 @@ function readEnv(p) {
       const closeAt = (str) => { for (let j = 0; j < str.length; j++) { if (q === '"' && str[j] === '\\') { j++; continue; } if (str[j] === q) return j; } return -1; };
       let body = v.slice(1); let end = closeAt(body); const startLine = k;
       // Multi-line quoted value, but never past 50 lines: an unterminated quote must not swallow the file.
-      while (end < 0 && k + 1 < lines.length && k - startLine < 50) { body += `\n${lines[++k]}`; end = closeAt(body); }
+      while (end < 0 && k + 1 < lines.length && k - startLine < 50 && !/^\s*(export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=/.test(lines[k + 1])) { body += `\n${lines[++k]}`; end = closeAt(body); }
       if (end < 0) { k = startLine; body = v.slice(1); end = body.length; }
       v = body.slice(0, end);
       if (q === '"') v = v.replace(/\\(["\\n])/g, (_, c) => (c === 'n' ? '\n' : c));
