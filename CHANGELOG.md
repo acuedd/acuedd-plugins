@@ -1,5 +1,11 @@
 # Changelog
 
+## bug-hunt 1.1.1 — 2026-12-16
+- Git listings are NUL-separated (`-z`): paths with quotes, spaces or non-ASCII characters are exact.
+- The warning for an invalid spec branch says why (without echoing the value).
+- `environment.trust_review`: when the change edits `.bug-hunt.yaml`, the commands, paths and URLs it would use are
+  listed for the user's confirmation (not only the shell commands).
+
 ## bug-hunt 1.1.0 — 2026-12-16
 Fixes from three independent adversarial reviews (of 1.0.x, of a 1.1.0 candidate, and a closure check).
 - Closure check: the server-file rule is narrow (route-folder `actions`/`loaders`, `*.server.*`, `+server`, `server/`)

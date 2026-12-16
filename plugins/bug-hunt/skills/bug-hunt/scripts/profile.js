@@ -35,7 +35,9 @@ const safeRef = (r) => typeof r === 'string' && /^[A-Za-z0-9._/@{}~^-]+$/.test(r
 const refExists = (r) => safeRef(r) && !!git('rev-parse', '--verify', '-q', '--end-of-options', `${r}^{commit}`);
 const exists = (p) => fs.existsSync(path.join(root, p));
 const read = (p) => { try { return fs.readFileSync(path.join(root, p), 'utf8'); } catch { return ''; } };
-const lsFiles = (...patterns) => git('ls-files', '-co', '--exclude-standard', '--', ...patterns).split('\n').filter(Boolean);
+// NUL-separated listings: paths with quotes, newlines or non-ASCII come back exactly as they are.
+const zsplit = (out) => out.split('\0').map((x) => x.replace(/^\n+/, '')).filter(Boolean);
+const lsFiles = (...patterns) => zsplit(git('ls-files', '-z', '-co', '--exclude-standard', '--', ...patterns));
 const globFiles = (globs) => [...new Set((globs || []).filter((g) => typeof g === 'string' && g && !g.startsWith('-') && !g.startsWith(':')).flatMap((g) => lsFiles(`:(glob)${g}`)))];
 
 // ---------- 1. Config ----------
@@ -133,7 +135,7 @@ const defBranch = (tip = 'HEAD') => {
   return best.r;
 };
 if (!diffSource && (!base || (!head && !worktree)) && spec && spec.branch) {
-  if (!safeRef(spec.branch)) { warnings.push('spec branch is not a valid ref; ignored'); spec.branch = null; }
+  if (!safeRef(spec.branch)) { warnings.push(`spec branch in status.yaml is not a valid git ref (${/^-/.test(spec.branch) ? 'starts with "-"' : String(spec.branch).includes('..') ? 'contains ".."' : 'contains characters not allowed in a ref name'}); ignored`); spec.branch = null; }
   else {
     const b = refExists(spec.branch) ? spec.branch : (refExists(`origin/${spec.branch}`) ? `origin/${spec.branch}` : null);
     const d = b ? defBranch(b) : null;
@@ -169,18 +171,18 @@ const GENERATED = /(^|\/)(dist|build|out|\.next|coverage|vendor|node_modules|gen
 const MAX_FILE_LINES = 5000;
 let changed = []; let diffText = ''; const skippedForSignals = [];
 if (diffRange) {
-  changed = git('diff', '--name-only', '--end-of-options', ...diffRange).split('\n').filter(Boolean);
-  if (headIsWorktree) changed.push(...git('ls-files', '-o', '--exclude-standard').split('\n').filter(Boolean));
+  changed = zsplit(git('diff', '-z', '--no-renames', '--name-only', '--end-of-options', ...diffRange));
+  if (headIsWorktree) changed.push(...zsplit(git('ls-files', '-z', '-o', '--exclude-standard')));
   changed = [...new Set(changed)];
-  const numstat = git('diff', '--numstat', '--end-of-options', ...diffRange).split('\n').filter(Boolean);
+  const numstat = zsplit(git('diff', '-z', '--no-renames', '--numstat', '--end-of-options', ...diffRange));
   const big = new Set();
   for (const l of numstat) { const [a, d, f] = l.split('\t'); const n = (a === '-' ? 0 : +a) + (d === '-' ? 0 : +d); if (f && (n > MAX_FILE_LINES || a === '-')) big.add(f); }
   const forSignals = changed.filter((f) => !GENERATED.test(f) && !big.has(f));
   skippedForSignals.push(...changed.filter((f) => GENERATED.test(f)));
-  for (let k = 0; k < forSignals.length; k += 400) diffText += `${git('diff', '--end-of-options', ...diffRange, '--', ...forSignals.slice(k, k + 400))}\n`;
+  for (let k = 0; k < forSignals.length; k += 400) diffText += `${git('diff', '--no-renames', '--end-of-options', ...diffRange, '--', ...forSignals.slice(k, k + 400).map((f) => `:(literal)${f}`))}\n`;
   // Huge hand-written files still contribute signals: their first 2000 diff lines.
   for (const f of [...big].filter((x) => !GENERATED.test(x)).slice(0, 20)) {
-    const d = git('diff', '--end-of-options', ...diffRange, '--', f);
+    const d = git('diff', '--no-renames', '--end-of-options', ...diffRange, '--', `:(literal)${f}`);
     if (d && !/^Binary files/m.test(d)) diffText += `${d.split('\n').slice(0, 2000).join('\n')}\n`; else skippedForSignals.push(f);
   }
   if ([...big].some((x) => !GENERATED.test(x))) warnings.push(`${[...big].filter((x) => !GENERATED.test(x)).length} very large hand-written file(s): only their first 2000 diff lines feed signal detection`);
@@ -532,10 +534,16 @@ if (appUp && !cfg.app.isolated && categories.some((c) => ['http-contract', 'auth
 
 // The repo config defines shell commands. If the change under attack edits it, those commands come from the change.
 const configChangedInDiff = changed.some((f) => /^(\.bug-hunt\.ya?ml|\.claude\/bug-hunt\.yaml)$/.test(f));
-if (configChangedInDiff) warnings.push('the change under attack modifies the bug-hunt repo config: show db.bootstrap/db.drop/db.seed and app.auth.setup_command to the user and get confirmation before running them');
+// Everything the run would execute, write to, exclude from git or delete because of the repo config.
+const trustReview = configChangedInDiff ? {
+  commands: { 'db.bootstrap': cfg.db.bootstrap || null, 'db.drop': cfg.db.drop || null, 'db.seed': cfg.db.seed || null, 'app.auth.setup_command': (cfg.app.auth || {}).setup_command || null },
+  paths: { evidence_dir: cfg.evidence_dir, probe_dir_name: cfg.probe_dir_name, 'db.env_from': cfg.db.env_from, 'app.auth.storage_state': (cfg.app.auth || {}).storage_state || null, rules_sources: cfg.rules_sources },
+  urls: { 'app.healthcheck': cfg.app.healthcheck || null, 'app.base_url': cfg.app.base_url || null, 'app.services': (cfg.app.services || []).map((x) => x && x.healthcheck) },
+} : null;
+if (configChangedInDiff) warnings.push('the change under attack modifies the bug-hunt repo config: show environment.trust_review (commands, paths, URLs) to the user and get confirmation before running anything');
 if (!headInCheckout) warnings.push('the current checkout does not contain diff.head: manifests and rules were read from the checkout; rerun the profile inside a worktree at diff.head');
 const handoff = cfg.handoff === 'auto' ? (hasNybo ? 'nybo-fix' : 'plain') : cfg.handoff;
-const probeDirs = [...new Set(git('ls-files').split('\n').filter((f) => /(^|\/)(probes?|drills?)\//.test(f)).map((f) => f.replace(/\/[^/]+$/, '')))].sort().slice(0, 5);
+const probeDirs = [...new Set(zsplit(git('ls-files', '-z')).filter((f) => /(^|\/)(probes?|drills?)\//.test(f)).map((f) => f.replace(/\/[^/]+$/, '')))].sort().slice(0, 5);
 const evidenceBase = spec && spec.in_spec_evidence ? `${spec.dir}/evidence/bug-hunt` : cfg.evidence_dir;
 const evidence = { base: evidenceBase, run_dir: `${evidenceBase}/${runId}`, probes_dir: `${evidenceBase}/${runId}/probes`, git_exclude: [`${evidenceBase}/`, `**/${cfg.probe_dir_name}/`] };
 
@@ -678,6 +686,6 @@ console.log(JSON.stringify({
   rule_files: ruleFiles.slice(0, 200),
   responsive: { viewports, min_touch_target_px: cfg.responsive.min_touch_target_px, tailwindScreens, cssBreakpoints, rules: responsiveRules.slice(0, 60).map(({ rank, ...r }) => r) },
   design, mobile: { small_ios_pt: cfg.mobile.small_ios_pt, small_android_dp: cfg.mobile.small_android_dp },
-  environment: { database, app: { healthcheck: safeHealth, base_url: plainUrl(cfg.app.base_url) ? cfg.app.base_url : null, up: appUp, isolated: !!cfg.app.isolated, services, auth, browser }, probeDirs, hasNybo, config_changed_in_diff: configChangedInDiff },
+  environment: { database, app: { healthcheck: safeHealth, base_url: plainUrl(cfg.app.base_url) ? cfg.app.base_url : null, up: appUp, isolated: !!cfg.app.isolated, services, auth, browser }, probeDirs, hasNybo, config_changed_in_diff: configChangedInDiff, trust_review: trustReview },
   code_files_changed: codeChanged.length, categories, batches, warnings,
 }, null, 2));

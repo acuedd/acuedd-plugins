@@ -60,9 +60,9 @@ Report language: `config.language`; `auto` = the language the user is writing in
   (`git worktree add --detach "$TMP/wt" <diff.head_sha>`; symlink dependencies from the main checkout when the
   lockfile did not change) and **rerun the profile inside it** with the same arguments plus `--run-id <run_id>`, so
   manifests, rules and design docs match the code. Never switch the user's branch, never stash.
-- **Trust check:** if `environment.config_changed_in_diff` is true, the change under attack edits the repo config that
-  defines shell commands: show `db.bootstrap` / `db.drop` / `db.seed` / `app.auth.setup_command` and run them only after
-  the user's explicit OK. Never run a command whose placeholders resolved to null.
+- **Trust check:** if `environment.config_changed_in_diff` is true, the change under attack edits the repo config:
+  show `environment.trust_review` (the commands it would run, the paths it would write, git-exclude or delete, the URLs
+  it would call) and continue only after the user's explicit OK. Never run a command whose placeholders resolved to null.
 - **Database** (only if `environment.database.needed`): run `database.bootstrap` with `{name}` =
   `database.suggested_name` and `{host,port,user,source}` from `database.connection` (the command reads the password
   from the env file itself; never put a password on a command line). Then `database.seed` if set. No bootstrap →

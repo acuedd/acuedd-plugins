@@ -1,6 +1,6 @@
 {
   "name": "bug-hunt",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Adversarial bug hunt on an already-built change (spec, PR or branch): parallel hunter agents plus an independent verifier; only a failing probe counts as a bug. Detects backend, web, responsive UI, design conformance, PWA and mobile, and reads the repo's own rules and design docs.",
   "author": {
     "name": "acuedd"

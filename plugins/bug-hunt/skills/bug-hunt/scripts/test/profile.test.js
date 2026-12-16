@@ -610,3 +610,18 @@ test('closure minors: URLs with & and accents accepted; evidence_dir must be ded
   const e = readEnv(f);
   assert.equal(e.DB_HOST, 'localhost'); assert.equal(e.DB_PORT, '3307');
 });
+
+test('1.1.1: paths with quotes, spaces and accents are exact; trust review covers paths and URLs', () => {
+  const repo = makeRepo({ 'package.json': { dependencies: { next: '15', 'react-dom': '19' } }, 'app/a "b" c/página.tsx': 'x\n' }, {
+    'app/a "b" c/página.tsx': 'export default () => <div className="w-[400px]">x</div>;\n',
+    '.bug-hunt.yaml': 'evidence_dir: ".bug-hunt-x"\napp:\n  healthcheck: "http://localhost:1/x"\n',
+  });
+  const p = profile(repo);
+  assert.ok(p.surface_files.web.includes('app/a "b" c/página.tsx'), JSON.stringify(p.diff.changed));
+  assert.equal(p.environment.trust_review.paths.evidence_dir, '.bug-hunt-x');
+  assert.equal(p.environment.trust_review.urls['app.healthcheck'], 'http://localhost:1/x');
+  const bad = makeRepo({ 'package.json': { dependencies: { express: '4' } }, 'a.js': 'x\n', '.nybo/plans/s/status.yaml': 'status: ready\nbranch: "-evil"\n' });
+  const q = profile(bad, ['--spec', 's'], { withRange: false });
+  assert.ok(q.warnings.some((w) => /starts with "-"/.test(w)));
+  assert.equal(q.spec.branch, null);
+});
