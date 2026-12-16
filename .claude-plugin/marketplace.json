@@ -1,0 +1,16 @@
+{
+  "name": "acuedd-plugins",
+  "owner": {
+    "name": "acuedd"
+  },
+  "metadata": {
+    "description": "Claude Code plugins by acuedd: bug-hunt (adversarial bug hunting with failing probes and an independent verifier)."
+  },
+  "plugins": [
+    {
+      "name": "bug-hunt",
+      "source": "./plugins/bug-hunt",
+      "description": "Adversarial bug hunt with parallel hunters and an independent verifier; only failing probes count as bugs."
+    }
+  ]
+}

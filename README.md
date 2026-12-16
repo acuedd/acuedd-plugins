@@ -1,0 +1,146 @@
+# bug-hunt — adversarial bug hunting for Claude Code
+
+`bug-hunt` attacks a change that is **already built** (a spec, a pull request or a branch) to find the bugs its own
+tests did not anticipate. Parallel *hunter* agents form hypotheses from the diff, the spec and your repository's
+rules, and try to prove each one with a **probe that fails**. An independent *verifier* agent — which never sees the
+hunter's reasoning — reruns every probe and decides. **Nothing counts as a bug unless a failing probe reproduces
+it.** The plugin never fixes code: it hands proven bugs to your fix flow with the probe as the red test.
+
+> **Español:** `bug-hunt` busca bugs en un cambio ya construido (spec, PR o rama) con agentes cazadores en paralelo
+> y un verificador independiente. Solo cuenta como bug lo que reproduce una sonda que falla. Detecta backend, web,
+> UI responsive, PWA y apps móviles, y usa las reglas de tu repo. Nunca corrige código.
+
+## Why
+
+A build's verification confirms what the spec **anticipated** (its acceptance criteria and test cases). The serious
+bugs usually live in what nobody wrote down: two concurrent requests on the same stock row, a cross-tenant join, a
+dialog that overflows at 375 px, a deep link opened without a session. `bug-hunt` goes looking for exactly that,
+time-boxed and with evidence.
+
+## What it covers
+
+The profile script detects the stack per package (monorepos included) and classifies every changed file:
+
+| Surface | Detected from | Attack categories |
+|---|---|---|
+| **Backend** | NestJS, Express, Fastify, Koa, Hono, tRPC, Django, FastAPI, Flask, Go, Rails, Spring, Ktor, ASP.NET | `concurrency`, `money-stock-invariants`, `tenancy-isolation`, `authz`, `http-contract`, `data-migrations`, `time-dates`, `idempotency`, `edge-inputs-errors` |
+| **Web** | Next.js, React, Vue/Nuxt, Svelte/SvelteKit, Angular, Solid, Astro | `web-state-data`, `web-forms`, `web-i18n`, `web-authz-routing`, `web-pwa-offline` |
+| **Web UI / responsive** | UI files in a web package; Tailwind v3/v4 breakpoints; CSS `@media` | `web-responsive`, `web-a11y-states` |
+| **Mobile** | React Native/Expo, Flutter, Capacitor/Ionic (also attacked as web), native iOS/Android | `mobile-platform-layout`, `mobile-lifecycle-offline`, `mobile-permissions`, `mobile-navigation-deeplinks` |
+
+A category is selected only when the changed **code** (tests and docs excluded) shows enough signals for it, or the
+spec declares an invariant it protects. Categories are grouped into at most four parallel batches.
+
+## Rules it uses
+
+No rule file is required. If your repo has rules, they win over the defaults:
+
+- Agent memory and rules: `.nybo/memory/`, `.claude/rules/`, `.cursor/rules/`, `.github/copilot-instructions.md`,
+  `CLAUDE.md`, `AGENTS.md`, `docs/`, `z-docs/` (configurable with `rules_sources`).
+- From them it extracts responsive rules (viewport widths, overflow, safe areas, touch targets) and adds widths your
+  rules repeat to the viewport list. Conventions and known gotchas are read by the hunters to form hypotheses.
+
+### Defaults when the repo says nothing
+
+| Setting | Default |
+|---|---|
+| Viewports | 320, 375, 768, 1024, 1440 px (+ widths repeated in your rules) |
+| Minimum touch target | 44 px |
+| Small mobile screens | 320×568 pt (iOS), 360×640 dp (Android) |
+| Tailwind | v3/v4 default breakpoints (sm 640, md 768, lg 1024, xl 1280, 2xl 1536) |
+| Budgets | hunter 15 min / 40 tool calls, verifier 10 min / 30, whole run 35 min (`--deep` × 1.5) |
+| Models | hunters and verifier on `sonnet` |
+| Disposable databases | prefix `drill_`, names `^[a-z0-9_]+$` |
+| Report language | `auto` (the language you write in) |
+
+## Safety rules
+
+- Never edits production code, never commits or pushes.
+- Databases: only a disposable one it creates (and drops) from your configured command; never writes to your
+  development database, never resets, never runs non-idempotent seeds.
+- Never starts servers: HTTP and browser attacks run only if your app already answers its healthcheck.
+- Probes live in git-excluded `__bughunt__/` folders and are copied to the evidence folder.
+- A finding that cannot be executed in your environment is reported as "verify locally", never as confirmed.
+
+## Install
+
+```text
+/plugin marketplace add acuedd/acuedd-plugins
+/plugin install bug-hunt@acuedd-plugins
+```
+
+Requirements: Claude Code with subagents, `git`, `node` ≥ 18. Optional: `gh` (pull requests), Playwright (browser
+checks), a local database with a way to clone it (DB probes), [nybo](https://github.com/nybblegroup/nybo-cli) (spec
+lookup and `/nybo-fix` hand-off).
+
+## Usage
+
+```text
+/bug-hunt <spec>                 # nybo spec name, a spec folder or a spec file
+/bug-hunt --pr 1234              # a pull request (open or merged)
+/bug-hunt --base main --head feature/x
+/bug-hunt <spec> --only web      # restrict surfaces: backend, web, mobile
+/bug-hunt <spec> --categories concurrency,authz
+/bug-hunt <spec> --deep          # 1.5× budgets
+/bug-hunt --init                 # propose a .bug-hunt.yaml for this repo
+```
+
+Natural language works too: "bug hunt <spec>", "busca bugs en el PR #123".
+
+## Configuration (optional, layered)
+
+`defaults` < `~/.config/bug-hunt/config.yaml` (you) < `<repo>/.bug-hunt.yaml` (your team). Run `/bug-hunt --init`
+to get a proposal with what it detects (stack, DB connection from `.env`, a committed probe with
+`--bootstrap/--drop`) and `TODO`s for the rest.
+
+```yaml
+language: es
+db:
+  bootstrap: "PROBE_DB_NAME={name} PROBE_DB_PORT={port} PROBE_SOURCE_DB={source} pnpm run probe:clone -- --bootstrap"
+  drop: "PROBE_DB_NAME={name} PROBE_DB_PORT={port} pnpm run probe:clone -- --drop"
+  env_from: ".env"
+app:
+  healthcheck: "http://localhost:3000/login"
+responsive:
+  viewports: [320, 375, 390, 430, 768, 1024, 1440]
+categories:
+  disable: [time-dates]
+handoff: auto          # auto | nybo-fix | plain
+```
+
+All keys: see [`config/defaults.yaml`](plugins/bug-hunt/skills/bug-hunt/config/defaults.yaml).
+
+## Output
+
+Evidence goes to the spec's `evidence/bug-hunt/<run>/` (nybo) or `.bug-hunt/<run>/`:
+
+- `profile.json` — what was detected and why each category was chosen.
+- `hunt-<batch>.yaml` — every hypothesis: confirmed / refuted / unproven / blocked, with the probe and `repro` command.
+- `verify-<batch>.yaml` — the verifier's verdict: CONFIRMED / REJECTED / NEEDS-HUMAN, with reachability.
+- `report.md` / `report.yaml` — confirmed bugs, questions for you, things to verify locally, refuted hypotheses.
+- `probes/` — every probe, ready to become the red test of a fix.
+
+### Example (real run, anonymised)
+
+A fix to a weighted-average cost engine (8 files, 4 of code). Two batches (money/stock + tenancy; dates + edges),
+4 agents, ~12 minutes, one disposable database cloned and dropped.
+
+- Confirmed: 0.
+- Needs human: both batches independently found the same edge — re-entering stock divides by
+  *consolidated stock + quantity* without a guard, so a consolidated stock of exactly `-qty` yields ±Infinity. The
+  verifier traced every write path and showed it is only reachable with legacy negative stock rows; the user
+  confirmed there are none in production and the finding was dismissed.
+- Refuted: negative averages with consolidated stock of −2/−3; tenant isolation of a new diagnostic query
+  (proven on the disposable DB with two seeded tenants); date handling (no date logic in the diff).
+
+## Development
+
+```bash
+node --test plugins/bug-hunt/skills/bug-hunt/scripts/test/profile.test.js   # fixtures: NestJS, Next.js + Tailwind v4,
+                                                                            # Expo, Flutter, Capacitor, Django, config, nybo, --init
+claude plugin validate .
+```
+
+## License
+
+See [LICENSE](LICENSE).

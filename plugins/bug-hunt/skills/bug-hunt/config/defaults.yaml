@@ -1,0 +1,68 @@
+# bug-hunt defaults. Layering (later wins): this file < ~/.config/bug-hunt/config.yaml < <repo>/.bug-hunt.yaml
+# Every key is optional in the user and repo files.
+
+# Report language: auto = the language the user is writing in; or a code such as es, en, pt.
+language: auto
+
+budgets:
+  hunter_minutes: 15
+  hunter_tool_calls: 40
+  verifier_minutes: 10
+  verifier_tool_calls: 30
+  run_max_minutes: 35
+  deep_multiplier: 1.5
+  max_batches: 4
+
+models:
+  hunter: sonnet
+  verifier: sonnet
+
+# Where repo rules live (responsive, conventions, gotchas). Globs, relative to the repo root.
+rules_sources:
+  - ".nybo/memory/**/*.md"
+  - ".claude/rules/**"
+  - ".cursor/rules/**"
+  - ".github/copilot-instructions.md"
+  - "CLAUDE.md"
+  - "AGENTS.md"
+  - "**/CLAUDE.md"
+  - "docs/**/*.md"
+  - "z-docs/**/*.md"
+
+responsive:
+  viewports: [320, 375, 768, 1024, 1440]
+  min_touch_target_px: 44
+  # Viewport widths repeated at least this many times in the repo rules are added to the list.
+  rule_viewport_min_mentions: 2
+
+mobile:
+  small_ios_pt: "320x568"
+  small_android_dp: "360x640"
+
+db:
+  disposable_prefix: "drill_"
+  name_pattern: "^[a-z0-9_]+$"
+  # Commands to create / drop a disposable database. {name}, {host}, {port}, {user}, {password}, {source} are
+  # replaced. Leave empty to let bug-hunt detect a repo probe with --bootstrap, or skip database probes.
+  bootstrap: ""
+  drop: ""
+  # File with connection settings (DB_HOST/DB_PORT/DB_USER/DB_PASSWORD/DB_NAME or DATABASE_URL).
+  env_from: ".env"
+
+app:
+  # If this URL answers, HTTP and browser attacks are enabled. Empty = try the nybo stack.yaml healthcheck.
+  healthcheck: ""
+  base_url: ""
+
+categories:
+  disable: []
+  only: []
+
+# What to suggest for confirmed bugs: auto (nybo-fix if the repo has .nybo/, else plain), nybo-fix, plain.
+handoff: auto
+
+# Where evidence goes when the target is not a nybo spec (relative to the repo root; git-excluded).
+evidence_dir: ".bug-hunt"
+
+# Probe folder name next to the code under test (git-excluded).
+probe_dir_name: "__bughunt__"

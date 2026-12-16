@@ -1,0 +1,20 @@
+{
+  "name": "bug-hunt",
+  "version": "1.0.0",
+  "description": "Adversarial bug hunt on an already-built change (spec, PR or branch): parallel hunter agents plus an independent verifier; only a failing probe counts as a bug. Detects backend, web, responsive UI, PWA and mobile, and reads the repo's own rules.",
+  "author": {
+    "name": "acuedd"
+  },
+  "keywords": [
+    "bug-hunt",
+    "testing",
+    "adversarial",
+    "qa",
+    "responsive",
+    "mobile",
+    "backend"
+  ],
+  "license": "MIT",
+  "repository": "https://github.com/acuedd/acuedd-plugins",
+  "homepage": "https://github.com/acuedd/acuedd-plugins#readme"
+}
