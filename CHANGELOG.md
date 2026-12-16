@@ -1,7 +1,14 @@
 # Changelog
 
 ## bug-hunt 1.1.0 — 2026-12-16
-Fixes from an independent adversarial review of 1.0.x.
+Fixes from two independent adversarial reviews (of 1.0.x and of a 1.1.0 candidate).
+- Second review: server code in fullstack frameworks (Next server actions / ORM modules, SvelteKit `+server`) is
+  backend; non-ASCII paths kept (`core.quotePath=false`); whole config sections type-checked and path settings confined
+  to the repo; `--init --merge` inserts missing keys into an existing config (comments kept); default branch chosen by
+  nearest merge-base (a stale `develop` no longer wins); a spec whose PR cannot be resolved falls back to its branch;
+  rejected values are nulled in the profile; `--init` services use each app's own port and Swagger path and find
+  `*setup*` Playwright projects; width lists in docs are learned; huge hand-written files keep their first 2000 diff
+  lines; the run cap fits a relaunch; OVERTURNED has a place in the report.
 - **Diff selection is explicit:** no silent fallback to the last commit. Warnings and an empty diff for: not a git repo,
   unresolved `--pr`, unknown refs, no default branch (also tries `origin/HEAD`), base == head, uncommitted changes.
   New `--worktree`. Huge, binary and generated files are excluded from signal detection with a warning.

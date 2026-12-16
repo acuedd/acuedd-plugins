@@ -56,7 +56,7 @@ function parseYaml(text, file = '<yaml>') {
       if (t[pos] === '[') { pos++; const arr = []; ws(); if (t[pos] === ']') { pos++; return arr; }
         for (;;) { arr.push(value()); ws(); if (t[pos] === ',') { pos++; continue; } if (t[pos] === ']') { pos++; return arr; } fail(n, 'bad flow list'); } }
       if (t[pos] === '{') { pos++; const obj = {}; ws(); if (t[pos] === '}') { pos++; return obj; }
-        for (;;) { ws(); const k = token(':'); if (t[pos] !== ':') fail(n, 'bad flow map (missing ":")'); pos++; obj[k] = value(); ws();
+        for (;;) { ws(); const k = token(':'); if (t[pos] !== ':') fail(n, 'bad flow map (missing ":")'); if (['__proto__', 'constructor', 'prototype'].includes(String(k))) fail(n, `key "${k}" is not allowed`); pos++; obj[k] = value(); ws();
           if (t[pos] === ',') { pos++; continue; } if (t[pos] === '}') { pos++; return obj; } fail(n, 'bad flow map'); } }
       return parseScalar(token(), n);
     };
@@ -84,7 +84,7 @@ function parseYaml(text, file = '<yaml>') {
     }
     while (chomp !== 'keep' && out.length && out[out.length - 1] === '') out.pop();
     let s = fold ? out.reduce((acc, l) => (acc === '' ? l : (l === '' ? `${acc}\n` : (acc.endsWith('\n') ? acc + l : `${acc} ${l}`))), '') : out.join('\n');
-    if (chomp === 'clip' && s) s += '\n';
+    if ((chomp === 'clip' || chomp === 'keep') && s) s += '\n';
     return s;
   }
   function node(indent) {
@@ -127,6 +127,7 @@ function parseYaml(text, file = '<yaml>') {
       const m = t.match(/^("[^"]+"|'[^']+'|[^:]+?):(\s+(.*))?$/);
       if (!m) fail(L.n, /^[^:\s]+:\S/.test(t) ? 'missing space after ":"' : `cannot parse "${t.slice(0, 60)}"`);
       const key = String(parseScalar(m[1], L.n));
+      if (['__proto__', 'constructor', 'prototype'].includes(key)) fail(L.n, `key "${key}" is not allowed`);
       if (Object.prototype.hasOwnProperty.call(obj, key)) fail(L.n, `duplicate key "${key}"`);
       i++;
       const v = m[3];
@@ -174,19 +175,21 @@ function merge(base, over) {
 
 // Schema: [path, type, extra]. Types: str, num (≥ min), bool, strlist, numlist, enum, list (any), obj.
 const SCHEMA = [
+  ['budgets', 'obj'], ['models', 'obj'], ['responsive', 'obj'], ['mobile', 'obj'], ['design', 'obj'], ['db', 'obj'],
+  ['app', 'obj'], ['app.auth', 'obj'], ['categories', 'obj'],
   ['language', 'str'], ['budgets.hunter_minutes', 'num', 1], ['budgets.hunter_tool_calls', 'num', 1],
   ['budgets.verifier_minutes', 'num', 1], ['budgets.verifier_tool_calls', 'num', 1], ['budgets.run_max_minutes', 'num', 1],
   ['budgets.deep_multiplier', 'num', 1], ['budgets.max_batches', 'num', 1], ['budgets.watchdog_grace_minutes', 'num', 0],
   ['models.hunter', 'str'], ['models.verifier', 'str'], ['rules_sources', 'strlist'],
   ['responsive.viewports', 'numlist'], ['responsive.min_touch_target_px', 'num', 1], ['responsive.rule_viewport_min_mentions', 'num', 1],
   ['mobile.small_ios_pt', 'str'], ['mobile.small_android_dp', 'str'],
-  ['db.disposable_prefix', 'str'], ['db.name_pattern', 'regex'], ['db.bootstrap', 'str'], ['db.drop', 'str'], ['db.seed', 'str'], ['db.env_from', 'str'],
+  ['db.disposable_prefix', 'str'], ['db.name_pattern', 'regex'], ['db.bootstrap', 'str'], ['db.drop', 'str'], ['db.seed', 'str'], ['db.env_from', 'relpath'],
   ['app.healthcheck', 'str'], ['app.base_url', 'str'], ['app.isolated', 'bool'], ['app.services', 'list'],
-  ['app.auth.storage_state', 'str'], ['app.auth.setup_command', 'str'], ['app.auth.credential_env', 'strlist'], ['app.auth.api_token_env', 'str'],
+  ['app.auth.storage_state', 'relpath'], ['app.auth.setup_command', 'str'], ['app.auth.credential_env', 'strlist'], ['app.auth.api_token_env', 'str'],
   ['design.sources', 'strlist'], ['design.tokens', 'strlist'], ['design.contrast_min', 'num', 1], ['design.contrast_large_min', 'num', 1],
   ['design.component_library', 'str'], ['design.spacing_scale', 'numlist'], ['design.typography_scale', 'numlist'], ['design.rules', 'strlist'],
   ['categories.disable', 'strlist'], ['categories.only', 'strlist'], ['handoff', 'enum', ['auto', 'nybo-fix', 'plain']],
-  ['evidence_dir', 'str'], ['probe_dir_name', 'str'],
+  ['evidence_dir', 'relpath'], ['probe_dir_name', 'probedir'],
 ];
 const get = (o, p) => p.split('.').reduce((a, k) => (a == null ? undefined : a[k]), o);
 function validate(cfg, sourceOf) {
@@ -195,7 +198,12 @@ function validate(cfg, sourceOf) {
     const v = get(cfg, p);
     if (v === undefined || v === null || v === '') continue;
     const bad = (why) => errors.push(`${sourceOf(p)}: "${p}" ${why}`);
+    if (type === 'obj' && !isObj(v)) { bad('must be a map (key: value lines indented under it)'); continue; }
     if (type === 'str' && typeof v !== 'string') bad('must be a string');
+    // Paths are confined to the repo: relative, no "..", no absolute paths, no ~.
+    if (type === 'relpath' && (typeof v !== 'string' || /^[\/~]|^[A-Za-z]:|(^|[\/])\.\.([\/]|$)/.test(v) || /[\0\n]/.test(v))) bad('must be a path inside the repo (relative, without "..")');
+    // The probe folder is git-excluded and deleted at cleanup: it must be a dedicated, clearly-named folder.
+    if (type === 'probedir' && (typeof v !== 'string' || !/^[A-Za-z0-9_.-]+$/.test(v) || !/bug[_-]?hunt/i.test(v))) bad('must be a single folder name containing "bughunt" (e.g. __bughunt__)');
     if (type === 'num' && (typeof v !== 'number' || !Number.isFinite(v) || v < (extra ?? -Infinity))) bad(`must be a number${extra !== undefined ? ` ≥ ${extra}` : ''}`);
     if (type === 'bool' && typeof v !== 'boolean') bad('must be true or false');
     if (type === 'strlist' && (!Array.isArray(v) || v.some((x) => typeof x !== 'string'))) bad('must be a list of strings, e.g. [a, b]');
@@ -204,7 +212,8 @@ function validate(cfg, sourceOf) {
     if (type === 'enum' && !extra.includes(v)) bad(`must be one of: ${extra.join(', ')}`);
     if (type === 'regex') { if (typeof v !== 'string') bad('must be a string'); else { try { new RegExp(v); } catch { bad('is not a valid regular expression'); } } }
   }
-  for (const [k, s] of (get(cfg, 'app.services') || []).entries()) {
+  const svc = get(cfg, 'app.services');
+  for (const [k, s] of (Array.isArray(svc) ? svc : []).entries()) {
     if (!isObj(s) || typeof s.name !== 'string' || typeof s.healthcheck !== 'string') errors.push(`${sourceOf('app.services')}: "app.services[${k}]" needs name and healthcheck strings`);
   }
   return errors;
@@ -245,10 +254,13 @@ function readEnv(p) {
     let v = m[2];
     const q = v[0];
     if (q === '"' || q === "'") {
-      let body = v.slice(1); let end = body.indexOf(q);
-      while (end < 0 && k + 1 < lines.length) { body += `\n${lines[++k]}`; end = body.indexOf(q); } // multi-line quoted value
-      v = end >= 0 ? body.slice(0, end) : body;
-      if (q === '"') v = v.replace(/\\n/g, '\n');
+      const closeAt = (str) => { for (let j = 0; j < str.length; j++) { if (q === '"' && str[j] === '\\') { j++; continue; } if (str[j] === q) return j; } return -1; };
+      let body = v.slice(1); let end = closeAt(body); const startLine = k;
+      // Multi-line quoted value, but never past 50 lines: an unterminated quote must not swallow the file.
+      while (end < 0 && k + 1 < lines.length && k - startLine < 50) { body += `\n${lines[++k]}`; end = closeAt(body); }
+      if (end < 0) { k = startLine; body = v.slice(1); end = body.length; }
+      v = body.slice(0, end);
+      if (q === '"') v = v.replace(/\\(["\\n])/g, (_, c) => (c === 'n' ? '\n' : c));
     } else v = v.replace(/\s+#.*$/, '').trim();
     out[m[1]] = v;
   }

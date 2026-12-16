@@ -27,8 +27,11 @@ An invalid config makes the profile exit 2 with `bug-hunt config: <file>:<line>:
    storageState / setup project / credential env var NAMES, docker-compose services, Nest Swagger or health route,
    the most recently changed probe with `--bootstrap/--drop` (alternatives listed), design docs, token files and
    component library, viewports repeated in the repo rules; `TODO` comments for what it could not find.
-2. If the repo already has a config, the proposal contains ONLY the keys it is missing. Never overwrite the file:
-   show the proposal, ask which keys to add, append them preserving everything else.
+2. If the repo already has a config, the proposal lists ONLY the keys it is missing — never append that block (its
+   sections would repeat). Run `profile.js --init --merge`: it prints the whole existing file with the missing keys
+   inserted under their sections, keeping the user's values and comments. Show the diff, write it only after the OK.
+   If several probes with `--bootstrap/--drop` exist, ask which one the team uses (the proposal picks the most
+   recently changed and lists the rest).
 3. Ask the user only the TODOs. Tell them to commit the file if the team should share it.
 
 ## 1. Profile (no agents, ≤ 2 minutes)
@@ -42,8 +45,9 @@ Read it. Key fields: `run_id`; `config` (sources, language, models, budgets incl
 `responsive`; `design`; `mobile`; `environment` (database, app: up/isolated/services/auth/browser,
 `config_changed_in_diff`); `categories`; `batches` (each with `catalogs`); `warnings`.
 
-**Stop and ask** (do not hunt) when a warning says: PR not resolved, no default branch, same commit, not an existing
-ref, not a git repository, empty diff. Show other warnings in the summary. Summary for the user (3–6 lines):
+**Stop and ask** (do not hunt) when `diff.files` is 0 or `diff.source` is `invalid-ref`, `unresolved-pr` or
+`no-default-branch` (the warnings say why). A resolved diff with a warning (e.g. "using the spec branch because the PR
+could not be resolved", "compared against main (nearest merge-base…)") is fine: show the warning in the summary. Summary for the user (3–6 lines):
 surfaces, files (and skipped ones), categories, batches, DB / app / auth / services availability, isolation.
 If the diff has > 150 code files, propose `--only` before continuing.
 
@@ -97,7 +101,9 @@ final). Never pass the hunter's message.
 - Deduplicate: same defect reached by two batches (same file:line and cause) → one finding with both probes.
 - Write `EVIDENCE/report.yaml` (findings + final verdict) and `EVIDENCE/report.md`: **Confirmed** (severity, title,
   repro, expected vs actual), **Needs human** (with the question), **Verify locally** (unproven), **Refuted** (one
-  line each; flag any the verifier overturned), cost (minutes, agents).
+  line each), **Overturned** (refutations the verifier found invalid: re-hunt them or verify locally), cost (minutes,
+  agents). A refuted hypothesis whose probe, once fixed by the verifier, fails for a real reason comes back as
+  CONFIRMED with `overturned: true` and is listed under Confirmed.
 - Cleanup only after ALL agents finished: remove the `probe_dir_name` folders, the throwaway worktree, and run
   `database.drop` for the DB you created (probes stay in `evidence.probes_dir`).
 - Reply with the confirmed table and the report path. Hand-off per `config.handoff`: `nybo-fix` → offer `/nybo-fix`

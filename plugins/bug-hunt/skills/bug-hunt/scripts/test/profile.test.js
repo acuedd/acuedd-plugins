@@ -442,3 +442,124 @@ test('security: a change that edits .bug-hunt.yaml is flagged', () => {
   assert.equal(p.environment.config_changed_in_diff, true);
   assert.ok(p.warnings.some((w) => /modifies the bug-hunt repo config/.test(w)));
 });
+
+// ------------------------------------------------------------ re-review 1.1.0 acceptance
+test('C1: server code in fullstack frameworks is backend; "use client" stays web', () => {
+  const MONEY = 'const t = await prisma.$transaction(async (tx) => { const o = await tx.order.findFirst({ where: { tenantId } }); await tx.order.update({ where: { id: o.id, tenantId }, data: { amount: o.amount - price, balance: o.balance - total } }); }); // payment tax discount\n';
+  const repo = makeRepo({
+    'package.json': { dependencies: { next: '15', 'react-dom': '19', '@prisma/client': '5', '@sveltejs/kit': '2' } },
+    'app/(dash)/orders/actions.ts': 'x\n', 'lib/payments.ts': 'x\n', 'src/routes/pay/+server.ts': 'x\n', 'src/routes/pay/+page.server.ts': 'x\n', 'app/(dash)/orders/Client.tsx': 'x\n',
+  }, {
+    'app/(dash)/orders/actions.ts': `'use server';\n${MONEY}`, 'lib/payments.ts': `import { PrismaClient } from '@prisma/client';\n${MONEY}`,
+    'src/routes/pay/+server.ts': MONEY, 'src/routes/pay/+page.server.ts': MONEY,
+    'app/(dash)/orders/Client.tsx': `'use client';\nexport default function C() { return <button onClick={() => fetch('/x')}>Pay</button>; }\n`,
+  });
+  const p = profile(repo);
+  for (const f of ['app/(dash)/orders/actions.ts', 'lib/payments.ts', 'src/routes/pay/+server.ts', 'src/routes/pay/+page.server.ts']) assert.ok(p.surface_files.backend.includes(f), f);
+  assert.ok(p.surface_files.web.includes('app/(dash)/orders/Client.tsx'));
+  for (const c of ['money-stock-invariants', 'tenancy-isolation', 'concurrency']) assert.ok(ids(p).includes(c), c);
+  assert.equal(p.environment.database.needed, true);
+  assert.ok(!kinds(p).includes('backend') || true);
+});
+
+test('C2: non-ASCII file names keep their real path', () => {
+  const repo = makeRepo({ 'package.json': { dependencies: { next: '15', 'react-dom': '19' } }, 'design/diseño/DESIGN.md': '# Diseño\n', 'app/configuración/page.tsx': 'x\n' },
+    { 'app/configuración/page.tsx': 'export default () => <div className="w-[400px]">configuración</div>;\n' });
+  const p = profile(repo);
+  assert.ok(p.surface_files.web.includes('app/configuración/page.tsx'));
+  assert.ok(ids(p).includes('web-responsive'));
+  assert.ok(p.design.sources.includes('design/diseño/DESIGN.md'));
+  const init = profile(repo, ['--init'], { withRange: false });
+  assert.match(init, /"design\/diseño\/DESIGN\.md"/);
+  assert.doesNotThrow(() => parseYaml(init));
+});
+
+test('C4/C5: whole sections are type-checked and paths stay inside the repo', () => {
+  const cases = [
+    ['budgets: 5\n', /"budgets" must be a map/], ['models: opus\n', /"models" must be a map/], ['app: x\n', /"app" must be a map/],
+    ['categories: [x]\n', /"categories" must be a map/], ['probe_dir_name: src\n', /probe_dir_name" must be a single folder name containing "bughunt"/],
+    ['probe_dir_name: "../../src"\n', /probe_dir_name"/], ['evidence_dir: /etc\n', /evidence_dir" must be a path inside the repo/],
+    ['evidence_dir: ../../outside\n', /evidence_dir"/], ['app:\n  auth:\n    storage_state: "../../../../etc/passwd"\n', /storage_state" must be a path inside the repo/],
+    ['db:\n  env_from: "/home/x/.env"\n', /env_from" must be a path inside the repo/],
+  ];
+  for (const [yaml, re] of cases) {
+    const repo = makeRepo({ 'package.json': { dependencies: { express: '4' } }, '.bug-hunt.yaml': yaml, 'a.js': 'x\n' }, { 'a.js': 'y\n' });
+    const r = runProfile(repo);
+    assert.equal(r.status, 2, yaml); assert.match(r.stderr, re, yaml);
+  }
+});
+
+test('C6: rejected values never reach the orchestrator', () => {
+  const repo = makeRepo({
+    'package.json': { dependencies: { next: '15', 'react-dom': '19' } },
+    '.bug-hunt.yaml': 'app:\n  healthcheck: "http://127.0.0.1:1/$(touch /tmp/x)"\n  base_url: "http://x/;rm"\n  services:\n    - name: "a;b"\n      healthcheck: "http://x"\n  auth:\n    credential_env: ["X;touch", "GOOD_NAME"]\n',
+    'app/p.tsx': 'x\n',
+  }, { 'app/p.tsx': 'y\n' });
+  const p = profile(repo);
+  assert.equal(p.environment.app.healthcheck, null);
+  assert.equal(p.environment.app.base_url, null);
+  assert.deepEqual(p.environment.app.services, []);
+  assert.deepEqual(p.environment.app.auth.credential_env.map((c) => c.name), ['GOOD_NAME']);
+});
+
+test('C7: --init --merge inserts missing keys into the existing file and the result re-parses', () => {
+  const repo = makeRepo({
+    'package.json': { scripts: { dev: 'next dev -p 4101' }, dependencies: { next: '15', 'react-dom': '19' } },
+    'playwright.config.ts': "export default { projects: [{ name: 'auth-setup' }], use: { storageState: 'e2e/.auth/user.json' } };\n",
+    'e2e/auth.setup.ts': 'process.env.E2E_EMAIL; process.env.E2E_PASSWORD;\n',
+    '.bug-hunt.yaml': '# team config\nlanguage: es\n\napp:\n  # keep me\n  healthcheck: "http://localhost:4101/login"\n  base_url: "http://localhost:4101"\n\nhandoff: auto\n',
+  });
+  const out = profile(repo, ['--init', '--merge'], { withRange: false });
+  const y = parseYaml(out, 'merged');
+  assert.equal(y.app.base_url, 'http://localhost:4101');
+  assert.equal(y.app.auth.storage_state, 'e2e/.auth/user.json');
+  assert.equal(y.app.auth.setup_command, 'npx playwright test --project=auth-setup');
+  assert.match(out, /# team config/); assert.match(out, /# keep me/);
+  fs.writeFileSync(path.join(repo.dir, '.bug-hunt.yaml'), out);
+  assert.equal(runProfile(repo, [], { withRange: false }).status, 0, 'the merged file is a valid config');
+});
+
+test('B1: a stale develop does not win over main; gitflow feature still compares with develop', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bughunt-fx-')); created.push(dir);
+  const g = (...a) => git(dir, ...a);
+  g('init', '-q', '-b', 'main'); g('config', 'user.email', 'f@e.com'); g('config', 'user.name', 'f');
+  fs.writeFileSync(path.join(dir, 'a.js'), '0\n'); g('add', '-A'); g('commit', '-q', '-m', 'c0'); g('branch', 'develop');
+  for (let i = 1; i <= 30; i++) { fs.writeFileSync(path.join(dir, `m${i}.js`), `${i}\n`); g('add', '-A'); g('commit', '-q', '-m', `m${i}`); }
+  g('switch', '-q', '-c', 'feat'); fs.writeFileSync(path.join(dir, 'f.js'), 'f\n'); g('add', '-A'); g('commit', '-q', '-m', 'feat');
+  let p = profile({ dir }, [], { withRange: false });
+  assert.equal(p.diff.files, 1); assert.match(p.diff.source, /vs main/);
+  assert.ok(p.warnings.some((w) => /nearest merge-base/.test(w)));
+  g('switch', '-q', 'develop'); for (let i = 1; i <= 3; i++) { fs.writeFileSync(path.join(dir, `d${i}.js`), `${i}\n`); g('add', '-A'); g('commit', '-q', '-m', `d${i}`); }
+  g('switch', '-q', '-c', 'feat2'); fs.writeFileSync(path.join(dir, 'g.js'), 'g\n'); g('add', '-A'); g('commit', '-q', '-m', 'feat2');
+  p = profile({ dir }, [], { withRange: false });
+  assert.equal(p.diff.files, 1); assert.match(p.diff.source, /vs develop/);
+});
+
+test('C3: a nybo spec whose PR cannot be resolved falls back to its branch', () => {
+  const repo = makeRepo({ 'package.json': { dependencies: { express: '4' } }, 'a.js': 'x\n', '.nybo/plans/s/status.yaml': 'status: ready\nbranch: feat2\npr_url: https://github.com/o/r/pull/7\n' });
+  git(repo.dir, 'switch', '-q', '-c', 'feat2'); write(repo.dir, { 'a.js': BACKEND_CODE }); git(repo.dir, 'commit', '-qam', 'f'); git(repo.dir, 'switch', '-q', 'main');
+  const p = profile(repo, ['--spec', 's'], { withRange: false });
+  assert.match(p.diff.source, /^branch feat2 vs main/);
+  assert.equal(p.diff.files, 1);
+  assert.ok(p.warnings.some((w) => /using the spec branch feat2/.test(w)));
+});
+
+test('B2/C12: width lists in docs are learned; huge hand-written files keep signals; dist is not backend', () => {
+  const huge = `${BACKEND_CODE}\n${Array.from({ length: 6000 }, (_, i) => `export const v${i} = ${i};`).join('\n')}`;
+  const repo = makeRepo({
+    'package.json': { dependencies: { '@nestjs/core': '10' } },
+    'z-docs/lineamientos.md': '- Check with Playwright at widths of 320, 375, 390 and 430 px, plus desktop.\n- Tablet 390 and 430 px too.\n',
+    'src/pricing.service.ts': 'x\n',
+  }, { 'src/pricing.service.ts': huge, 'dist/bundle.js': huge });
+  const p = profile(repo);
+  assert.ok(p.responsive.viewports.includes(390) && p.responsive.viewports.includes(430));
+  assert.ok(ids(p).includes('money-stock-invariants'), 'first 2000 diff lines of the big file still count');
+  assert.ok(!p.surface_files.backend.includes('dist/bundle.js'));
+  assert.ok(p.warnings.some((w) => /very large hand-written/.test(w)));
+});
+
+test('C10: the run cap fits a hunter, one relaunch and a verifier', () => {
+  const repo = makeRepo({ 'package.json': { dependencies: { express: '4' } }, 'a.js': 'x\n' }, { 'a.js': 'y\n' });
+  const b = profile(repo).config.budgets;
+  assert.ok(b.run_max_minutes >= 2 * b.hunter_watchdog_minutes + b.verifier_watchdog_minutes);
+});

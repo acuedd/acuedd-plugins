@@ -50,6 +50,7 @@ verdicts:
 ```
 
 ## Final report: `EVIDENCE/report.yaml` and `EVIDENCE/report.md`
-`report.yaml`: merged findings with the final verdict (CONFIRMED | NEEDS-HUMAN | REJECTED | DISMISSED with
-`decision`); duplicates merged with `from: [ids]`. `report.md`: tables for humans — Confirmed (with repro), Needs
-human, Verify locally (unproven), Refuted (one line each), cost.
+`report.yaml`: merged findings with the final verdict (CONFIRMED [optionally `overturned: true`] | NEEDS-HUMAN |
+REJECTED | OVERTURNED | DISMISSED with `decision`); duplicates merged with `from: [ids]`. `report.md`: tables for
+humans — Confirmed (with repro), Needs human, Verify locally (unproven), Refuted (one line each), Overturned (refutations
+found invalid, to re-hunt), cost.

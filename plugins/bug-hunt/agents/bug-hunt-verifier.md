@@ -23,7 +23,8 @@ For every hypothesis with `status: confirmed` or `unproven`, and for up to 2 `re
    - **It is reachable:** search the code yourself for a real path (API, UI, job, script) that produces the scenario;
      do not accept the YAML's claim. If you cannot decide, NEEDS-HUMAN with the concrete question.
 4. A `refuted` hypothesis whose probe was too weak to prove anything (wrong setup, asserted the wrong thing) gets
-   verdict `OVERTURNED` with the reason; if its probe now fails for a real reason, treat it like a confirmed one.
+   verdict `OVERTURNED` with the reason. If you can write a correct probe within budget and it fails for a real
+   reason, the verdict is `CONFIRMED` with `overturned: true` (and the new probe in `EVIDENCE/probes/`).
 5. Static `unproven` findings: check the calculation; if correct and reachable it is NEEDS-HUMAN ("verify
    locally"), never CONFIRMED. If a disposable DB or the app is available and it fits the budget, turn it into a real
    probe instead (respect `isolated`: read-only against a non-isolated app).

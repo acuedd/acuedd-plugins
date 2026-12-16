@@ -29,7 +29,8 @@ const run = (cmd, argv, cwd) => { try { return execFileSync(cmd, argv, { cwd, en
 const isGit = run('git', ['rev-parse', '--is-inside-work-tree'], startDir) === 'true';
 const root = (isGit && run('git', ['rev-parse', '--show-toplevel'], startDir)) || startDir;
 if (!isGit) warnings.push('not a git repository: no diff can be computed (run inside a git checkout)');
-const git = (...a) => (isGit ? run('git', a, root) : '');
+// core.quotePath=false: non-ASCII paths (e.g. app/configuración/page.tsx) come back as-is instead of C-quoted.
+const git = (...a) => (isGit ? run('git', ['-c', 'core.quotePath=false', ...a], root) : '');
 const safeRef = (r) => typeof r === 'string' && /^[A-Za-z0-9._/@{}~^-]+$/.test(r) && !r.startsWith('-') && !r.includes('..');
 const refExists = (r) => safeRef(r) && !!git('rev-parse', '--verify', '-q', '--end-of-options', `${r}^{commit}`);
 const exists = (p) => fs.existsSync(path.join(root, p));
@@ -52,7 +53,8 @@ const budgets = {
 budgets.hunter_watchdog_minutes = budgets.hunter_minutes + grace;
 budgets.verifier_watchdog_minutes = budgets.verifier_minutes + grace;
 budgets.no_progress_minutes = Math.max(5, Math.ceil(budgets.hunter_minutes * 2 / 3)); // no YAML written yet → stop
-budgets.run_max_minutes = Math.max(Math.round(cfg.budgets.run_max_minutes * mult), budgets.hunter_watchdog_minutes + budgets.verifier_watchdog_minutes + 5);
+// The run cap must fit: hunter watchdog + one relaunch + verifier watchdog + consolidation.
+budgets.run_max_minutes = Math.max(Math.round(cfg.budgets.run_max_minutes * mult), 2 * budgets.hunter_watchdog_minutes + budgets.verifier_watchdog_minutes + 5);
 const runId = (opt('run-id') && /^[A-Za-z0-9_-]+$/.test(opt('run-id'))) ? opt('run-id') : new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12);
 
 // ---------- 2. Spec adapters ----------
@@ -114,21 +116,32 @@ if (!diffSource && (!base || (!head && !worktree)) && prNum) {
       if (!base || !head) warnings.push(`PR #${prNum}: could not compute its diff locally (fetch failed?)`);
     }
   }
-  if (!diffSource) diffSource = 'unresolved-pr';
+  if (!diffSource) diffSource = (spec && spec.branch && safeRef(spec.branch)) ? null : 'unresolved-pr'; // a spec branch can still give the diff
 }
 const symbolicDefault = () => { const s = git('symbolic-ref', '-q', '--short', 'refs/remotes/origin/HEAD'); return refExists(s) ? s : null; };
-const defBranch = () => ['origin/develop', 'origin/main', 'origin/master', 'develop', 'main', 'master'].find(refExists) || symbolicDefault();
+// Default branch = the candidate whose merge-base with the head is the NEAREST (a stale develop never wins over
+// main, and a gitflow feature off develop still compares against develop). Ties prefer origin/HEAD.
+let defBranchNote = null;
+const defBranch = (tip = 'HEAD') => {
+  const cands = [...new Set([symbolicDefault(), 'origin/develop', 'origin/main', 'origin/master', 'develop', 'main', 'master'].filter((r) => r && refExists(r)))];
+  if (!cands.length) return null;
+  const scored = cands.map((r) => { const mb = git('merge-base', r, tip); return { r, d: mb ? Number(git('rev-list', '--count', `${mb}..${tip}`)) : Infinity }; }).sort((a, b) => a.d - b.d);
+  const best = scored[0];
+  const others = scored.filter((x) => x.r !== best.r && x.r.replace(/^origin\//, '') !== best.r.replace(/^origin\//, ''));
+  if (others.length && others[0].d !== best.d) defBranchNote = `compared against ${best.r} (nearest merge-base; ${others.map((x) => `${x.r}: ${x.d === Infinity ? 'unrelated' : `${x.d} commits`}`).join(', ')})`;
+  return best.r;
+};
 if (!diffSource && (!base || (!head && !worktree)) && spec && spec.branch) {
   if (!safeRef(spec.branch)) warnings.push(`spec branch "${String(spec.branch).slice(0, 80)}" is not a valid ref; ignored`);
   else {
     const b = refExists(spec.branch) ? spec.branch : (refExists(`origin/${spec.branch}`) ? `origin/${spec.branch}` : null);
-    const d = defBranch();
-    if (b && d) { head = head || b; base = base || git('merge-base', d, b); diffSource = `branch ${b} vs ${d}`; }
+    const d = b ? defBranch(b) : null;
+    if (b && d) { head = head || b; base = base || git('merge-base', d, b); diffSource = `branch ${b} vs ${d}`; if (prNum) warnings.push(`using the spec branch ${b} because the PR could not be resolved`); }
     else warnings.push(`spec branch ${spec.branch} ${b ? 'has no default branch to compare with' : 'does not exist locally or on origin'}`);
   }
 }
 if (!diffSource && isGit && (!base || (!head && !worktree))) {
-  const d = defBranch();
+  const d = defBranch(worktree ? 'HEAD' : (head || 'HEAD'));
   if (!base && !d) { warnings.push('no default branch found (develop/main/master/origin HEAD): pass --base <ref>'); diffSource = 'no-default-branch'; }
   else {
     if (!worktree) head = head || 'HEAD';
@@ -137,6 +150,7 @@ if (!diffSource && isGit && (!base || (!head && !worktree))) {
   }
 }
 if (!diffSource) diffSource = opt('base') ? `args ${base}..${worktree ? 'WORKTREE' : head}` : 'none';
+if (defBranchNote) warnings.push(defBranchNote);
 const headIsWorktree = worktree && !!base;
 const headSha = headIsWorktree ? 'WORKTREE' : (head ? git('rev-parse', '--verify', '-q', '--end-of-options', `${head}^{commit}`) : '');
 if (base && !headIsWorktree && headSha && git('rev-parse', `${base}^{commit}`) === headSha) warnings.push('base and head are the same commit (are you on the default branch?): nothing to compare; pass --base, --pr or a spec');
@@ -158,9 +172,15 @@ if (diffRange) {
   const big = new Set();
   for (const l of numstat) { const [a, d, f] = l.split('\t'); const n = (a === '-' ? 0 : +a) + (d === '-' ? 0 : +d); if (f && (n > MAX_FILE_LINES || a === '-')) big.add(f); }
   const forSignals = changed.filter((f) => !GENERATED.test(f) && !big.has(f));
-  skippedForSignals.push(...changed.filter((f) => !forSignals.includes(f)));
+  skippedForSignals.push(...changed.filter((f) => GENERATED.test(f)));
   for (let k = 0; k < forSignals.length; k += 400) diffText += `${git('diff', '--end-of-options', ...diffRange, '--', ...forSignals.slice(k, k + 400))}\n`;
-  if (skippedForSignals.length) warnings.push(`${skippedForSignals.length} generated/huge/binary files excluded from signal detection (still listed in diff.changed)`);
+  // Huge hand-written files still contribute signals: their first 2000 diff lines.
+  for (const f of [...big].filter((x) => !GENERATED.test(x)).slice(0, 20)) {
+    const d = git('diff', '--end-of-options', ...diffRange, '--', f);
+    if (d && !/^Binary files/m.test(d)) diffText += `${d.split('\n').slice(0, 2000).join('\n')}\n`; else skippedForSignals.push(f);
+  }
+  if ([...big].some((x) => !GENERATED.test(x))) warnings.push(`${[...big].filter((x) => !GENERATED.test(x)).length} very large hand-written file(s): only their first 2000 diff lines feed signal detection`);
+  if (skippedForSignals.length) warnings.push(`${skippedForSignals.length} generated/binary files excluded from signal detection (still listed in diff.changed)`);
   if (forSignals.length && !diffText.trim()) warnings.push('diff text could not be read (too large?): categories come from file paths only');
 }
 if (diffRange && !changed.length) warnings.push('empty diff: nothing changed between base and head');
@@ -187,7 +207,8 @@ for (const f of manifests) {
     if (has(deps, /^@capacitor\/core$|^@ionic\//)) { kinds.add('mobile'); fw.add('hybrid'); }
     if (has(deps, /^next-pwa$|^@ducanh2912\/next-pwa$|^workbox-|^vite-plugin-pwa$/)) fw.add('pwa');
     if (has(deps, /^tailwindcss$/)) fw.add('tailwind');
-    if (deps.next && (exists(dir ? `${dir}/app/api` : 'app/api') || exists(dir ? `${dir}/pages/api` : 'pages/api') || exists(dir ? `${dir}/src/app/api` : 'src/app/api'))) kinds.add('backend');
+    if (deps.next && (exists(dir ? `${dir}/app/api` : 'app/api') || exists(dir ? `${dir}/pages/api` : 'pages/api') || exists(dir ? `${dir}/src/app/api` : 'src/app/api'))) fw.add('api-routes');
+    if (has(deps, /^@sveltejs\/kit$|^nuxt$|^@remix-run\/|^@solidjs\/start$|^astro$/)) fw.add('fullstack');
     ['next', 'react-dom', 'vue', '@angular/core', '@nestjs/core', 'express', 'expo', 'react-native', 'typeorm', 'prisma', '@prisma/client', '@capacitor/core'].forEach((d) => deps[d] && fw.add(d));
     if (deps.jest || p.jest || deps['jest-expo']) tools.add('jest');
     if (deps.vitest) tools.add('vitest');
@@ -237,14 +258,23 @@ const TESTISH = /(\.spec\.|\.test\.|\.e2e\.|_test\.|__tests__\/|(^|\/)(test|test
 const BACKEND_PATH = /(^|\/)(app|src\/app)\/api\/|(^|\/)(src\/)?pages\/api\/|(^|\/)(server|backend)\/|\.(controller|entity|resolver|repository|dto|guard|interceptor|middleware|migration|gateway)\.[a-z]+$|(^|\/)migrations?\/|(^|\/)prisma\/schema\.prisma$|\.sql$/i;
 const WEB_UI_NAME = /\.(component|page|layout|view|screen)\.[a-z]+$/i;
 const surfaces = { backend: [], web: [], mobile: [], shared: [], tests: [], other: [] };
+// Server-side code inside fullstack web frameworks (Next server actions / route handlers, SvelteKit +server, Remix
+// loaders/actions, "server-only" modules, ORM/DB access) is backend even though it lives in a web package.
+const SERVER_FILE = /(^|\/)\+(page|layout)?\.?server\.[a-z]+$|\.server\.[a-z]+$|(^|\/)(actions?|loaders?)\.[tj]sx?$|(^|\/)server\/|(^|\/)(db|database|prisma|repositories)\//i;
+const SERVER_CONTENT = /^\s*['"]use server['"]|from\s+['"](server-only|@prisma\/client|drizzle-orm[^'"]*|mongoose|knex|typeorm|sequelize|pg|mysql2[^'"]*|better-sqlite3|@vercel\/postgres|@neondatabase\/[^'"]+)['"]|\bprisma\.\$?\w+|\bdb\.(select|insert|update|delete|query|transaction)\(/m;
+const CLIENT_CONTENT = /^\s*['"]use client['"]/m;
+const headContent = (f) => { if (headIsWorktree) return read(f); return headSha ? git('show', `${headSha}:${f}`).slice(0, 200000) : ''; };
+let contentChecks = 0;
 for (const f of changed) {
   const kinds = kindsOf(f);
   if (TESTISH.test(f)) { surfaces.tests.push(f); continue; }
+  if (GENERATED.test(f)) { surfaces.other.push(f); continue; }
   if (!CODE.test(f) && !STYLE.test(f) && !/\.html$/.test(f)) { surfaces.other.push(f); continue; }
   if (/^(ios|android)\//.test(f) || /\.(dart|swift)$/.test(f) || (/\.kt$/.test(f) && kinds.includes('mobile'))
     || (kinds.includes('mobile') && !kinds.includes('web') && /\.(tsx|jsx|ts|js)$/.test(f))) surfaces.mobile.push(f);
   else if (BACKEND_PATH.test(f) && CODE.test(f) && !WEB_UI_NAME.test(f)) surfaces.backend.push(f);
-  // In a package that ships a web app, anything not on an explicit backend path is web (API clients, hooks, libs).
+  else if (kinds.includes('web') && CODE.test(f) && /\.(ts|tsx|js|jsx|mjs|cjs)$/.test(f) && (SERVER_FILE.test(f) || (contentChecks++ < 300 && (() => { const c = headContent(f); return SERVER_CONTENT.test(c) && !CLIENT_CONTENT.test(c); })()))) surfaces.backend.push(f);
+  // In a package that ships a web app, anything else is web (API clients, hooks, components, client libs).
   else if (kinds.includes('web')) surfaces.web.push(f);
   else if (kinds.includes('backend')) surfaces.backend.push(f);
   else surfaces.shared.push(f);
@@ -252,7 +282,7 @@ for (const f of changed) {
 const hybrid = packages.some((p) => p.frameworks.includes('hybrid'));
 if (hybrid && surfaces.web.length && !surfaces.mobile.length) surfaces.mobile.push(...surfaces.web.filter((f) => UI.test(f)));
 const webUiChanged = surfaces.web.filter((f) => UI.test(f) || WEB_UI_NAME.test(f));
-const repoHasBackend = packages.some((p) => p.kinds.includes('backend'));
+const repoHasBackend = packages.some((p) => p.kinds.includes('backend') || p.frameworks.includes('api-routes') || p.frameworks.includes('fullstack'));
 
 // ---------- 5. Repo rules ----------
 const ruleSources = cfg.rules_sources || [];
@@ -260,18 +290,21 @@ const ruleFileRank = new Map();
 ruleSources.forEach((g, idx) => { for (const f of globFiles([g])) if (!ruleFileRank.has(f)) ruleFileRank.set(f, idx); });
 const ruleFiles = [...ruleFileRank.keys()].sort((a, b) => ruleFileRank.get(a) - ruleFileRank.get(b));
 const VIEWPORT = /\b(2[89]\d|3[0-9]\d|4[0-3]\d|7[0-9]\d|8[0-3]\d|10[0-9]\d|12[0-9]\d|1[34][0-9]\d|19[0-9]\d)\s?px\b/g;
+const VIEWPORT_ONE = /^(2[89]\d|3[0-9]\d|4[0-3]\d|7[0-9]\d|8[0-3]\d|10[0-9]\d|12[0-9]\d|1[34][0-9]\d|19[0-9]\d)px$/;
 const RESP_WORDS = /\b(responsive|viewport|mobile[- ]first|breakpoints?|media quer\w*|desbord\w*|overflow-x|horizontal scroll|scroll horizontal|safe[- ]area|notch|touch target|tap target|objetivo t[aá]ctil|landscape|orientaci[oó]n horizontal|font scal\w*|dynamic type|text-overflow|ellipsis|texto truncado)\b/i;
-const LAYOUT_CTX = /\b(ancho|width|pantalla|screen|vista|m[oó]vil|mobile|tablet|navegador|browser|viewport|desktop|escritorio)\b/i;
+const LAYOUT_CTX = /\b(anchos?|widths?|pantallas?|screens?|vistas?|m[oó]vil|mobile|tablet|navegador|browser|viewports?|desktop|escritorio|playwright)\b/i;
 const weakSource = (f) => (ruleFileRank.get(f) ?? 99) >= ruleSources.findIndex((g) => /^(docs|z-docs)\//.test(g)) && /^(docs|z-docs)\//.test(f);
 const responsiveRules = []; const viewportsSeen = new Map();
 for (const f of ruleFiles) {
   const t = read(f); if (!t || t.length > 2000000) continue;
   t.split('\n').forEach((l, i) => {
-    const vps = l.match(VIEWPORT) || [];
+    // "320, 375, 390 and 430 px" → every number of the list, not only the last one before "px".
+    const listed = (l.match(/\b\d{3,4}(?:\s*(?:,|\/|and|y|e|or|o)\s*\d{3,4})+\s?px\b/gi) || []).flatMap((m) => m.match(/\d{3,4}/g)).map((n) => `${n}px`);
+    const vps = [...new Set([...(l.match(VIEWPORT) || []).map((v) => v.replace(/\s/g, '')), ...listed])].filter((v) => VIEWPORT_ONE.test(v));
     const strong = RESP_WORDS.test(l);
     // In weak sources (general docs) only lines that talk about responsiveness count; in rule files a px width in a
     // layout context counts too. "320 px WebP thumbnail" never counts.
-    const counts = strong || (vps.length && LAYOUT_CTX.test(l) && !weakSource(f));
+    const counts = strong || (vps.length && LAYOUT_CTX.test(l) && (!weakSource(f) || vps.length >= 2));
     if (!counts) return;
     vps.forEach((v) => { const n = parseInt(v, 10); viewportsSeen.set(n, (viewportsSeen.get(n) || 0) + 1); });
     responsiveRules.push({ file: f, line: i + 1, text: l.trim().slice(0, 220), rank: ruleFileRank.get(f) });
@@ -452,22 +485,27 @@ const database = {
 };
 if (needsDb && !database.bootstrap) warnings.push('database attacks selected but there is no way to create a disposable DB (set db.bootstrap in .bug-hunt.yaml); DB hypotheses will end up unproven');
 
-const plainUrl = (s) => typeof s === 'string' && /^https?:\/\/[^\s'"`\\]+$/.test(s);
+// A plain URL: no shell or quoting metacharacters at all (healthchecks never need them).
+const plainUrl = (s) => typeof s === 'string' && s.length < 500 && /^https?:\/\/[A-Za-z0-9._~:/?#\[\]@!%+=,*-]+$/.test(s);
 const probeUrl = (s) => (network && plainUrl(s) ? run('curl', ['-s', '-o', '/dev/null', '-m', '3', '-w', '%{http_code}', '--', s], root).startsWith('2') : null);
 const stackYaml = read('.nybo/foundation/stack.yaml');
 const healthcheck = cfg.app.healthcheck || (stackYaml.match(/healthcheck:\s*['"]?([^\n'"]+)/) || [])[1] || null;
-if (healthcheck && !plainUrl(healthcheck)) warnings.push('app.healthcheck is not a plain http(s) URL; ignored');
-const appUp = healthcheck && plainUrl(healthcheck) ? probeUrl(healthcheck) : null;
-const services = (cfg.app.services || []).map((s) => ({ name: s.name, healthcheck: s.healthcheck, up: plainUrl(s.healthcheck) ? probeUrl(s.healthcheck) : null }));
-for (const s of services) if (!plainUrl(s.healthcheck)) warnings.push(`service ${s.name}: healthcheck is not a plain http(s) URL`);
+const safeHealth = healthcheck && plainUrl(healthcheck) ? healthcheck : null;
+if (healthcheck && !safeHealth) warnings.push('app.healthcheck is not a plain http(s) URL; ignored');
+const appUp = safeHealth ? probeUrl(safeHealth) : null;
+const services = (cfg.app.services || []).filter((s) => {
+  const ok = /^[\w.-]+$/.test(s.name) && plainUrl(s.healthcheck);
+  if (!ok) warnings.push(`service "${String(s.name).slice(0, 40)}": invalid name or healthcheck URL; ignored`);
+  return ok;
+}).map((s) => ({ name: s.name, healthcheck: s.healthcheck, up: probeUrl(s.healthcheck) }));
 const authCfg = cfg.app.auth || {};
 const envVarSet = (n) => /^[A-Z_][A-Z0-9_]*$/.test(n) && (!!process.env[n] || !!envAny[n]);
 const auth = {
   storage_state: authCfg.storage_state || null,
   storage_state_exists: authCfg.storage_state ? exists(authCfg.storage_state) : null,
   setup_command: authCfg.setup_command || null,
-  credential_env: (authCfg.credential_env || []).map((n) => ({ name: n, set: envVarSet(n) })),
-  api_token_env: authCfg.api_token_env ? { name: authCfg.api_token_env, set: envVarSet(authCfg.api_token_env) } : null,
+  credential_env: (authCfg.credential_env || []).filter((n) => { const ok = /^[A-Z_][A-Z0-9_]*$/.test(n); if (!ok) warnings.push(`app.auth.credential_env: "${String(n).slice(0, 40)}" is not an env var name; ignored`); return ok; }).map((n) => ({ name: n, set: envVarSet(n) })),
+  api_token_env: authCfg.api_token_env && /^[A-Z_][A-Z0-9_]*$/.test(authCfg.api_token_env) ? { name: authCfg.api_token_env, set: envVarSet(authCfg.api_token_env) } : null,
 };
 const configured = !!(auth.storage_state || auth.setup_command || auth.credential_env.length || auth.api_token_env);
 const browser = {
@@ -503,7 +541,8 @@ if (flag('init')) {
   const pwState = (pwCfg.match(/storageState:\s*['"`]([^'"`]+)['"`]/) || [])[1] || null;
   const authSetups = lsFiles(':(glob)**/*auth*.setup.*', ':(glob)**/auth.setup.*', ':(glob)**/global-setup.*').slice(0, 3);
   const credVars = [...new Set(authSetups.flatMap((f) => (read(f).match(/process\.env\.([A-Z0-9_]*(?:EMAIL|USER|LOGIN|PASS|PASSWORD|TOKEN)[A-Z0-9_]*)/g) || []).map((m) => m.split('.')[2])))];
-  const setupProject = /name:\s*['"`]setup['"`]/.test(pwCfg) ? `npx playwright test --project=setup${pwCfgFile && pwCfgFile.includes('/') ? ` --config ${pwCfgFile}` : ''}` : null;
+  const setupName = (pwCfg.match(/name:\s*['"`]([\w-]*setup[\w-]*)['"`]/i) || [])[1] || null;
+  const setupProject = setupName ? `npx playwright test --project=${setupName}${pwCfgFile && pwCfgFile.includes('/') ? ` --config ${pwCfgFile}` : ''}` : null;
   // docker-compose services with published ports.
   const composeServices = [];
   for (const f of lsFiles('docker-compose*.yml', 'docker-compose*.yaml', 'compose.yml', 'compose.yaml')) {
@@ -522,7 +561,16 @@ if (flag('init')) {
   const publicRoute = ['app/(public)/login', 'app/login', 'src/app/login', 'src/app/(public)/login', 'pages/login.tsx', 'src/pages/login.tsx'].find((p) => exists(p) || exists(`${p}/page.tsx`)) ? '/login' : '/';
   const webBase = pwBase || (devPort ? `http://localhost:${devPort}` : null);
   const proposedHealth = (stackYaml.match(/healthcheck:\s*['"]?([^\n'"]+)/) || [])[1] || (kinds.includes('backend') && !kinds.includes('web') ? nestHealth : null) || (webBase ? `${webBase.replace(/\/$/, '')}${publicRoute}` : nestHealth);
-  const otherServices = composeServices.filter((s) => !/db|mysql|maria|postgres|redis|mongo|minio|rabbit|kafka|zookeeper|elastic/i.test(s.name));
+  // App services: prefer the port/health route the app itself declares (apps/<name>/src/main.ts, <NAME>_PORT in
+  // .env.example/.env) over the docker-compose published port.
+  const envExample = { ...readEnv(path.join(root, '.env.example')), ...env };
+  const otherServices = composeServices.filter((s) => !/db|mysql|maria|postgres|redis|mongo|minio|rabbit|kafka|zookeeper|elastic|mailhog|mailpit/i.test(s.name)).map((s) => {
+    const main = [`apps/${s.name}/src/main.ts`, `${s.name}/src/main.ts`, `services/${s.name}/src/main.ts`].find(exists);
+    const mt = main ? read(main) : '';
+    const port = envExample[`${s.name.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_PORT`] || (mt.match(/(?:PORT|port)[^\n]*?(?:\|\||\?\?)\s*['"`]?(\d{2,5})/) || [])[1] || s.ports[0];
+    const doc = (mt.match(/SwaggerModule\.setup\(\s*['"`]([^'"`]+)['"`]/) || [])[1] || '';
+    return { name: s.name, ports: [port], path: doc };
+  });
   const q = (s) => JSON.stringify(s);
   const proposal = {};
   const set = (p, v, comment) => { if (v === null || v === undefined || (Array.isArray(v) && !v.length)) return; proposal[p] = { v, comment }; };
@@ -539,7 +587,8 @@ if (flag('init')) {
   if (pwState) set('app.auth.storage_state', pwState, 'Playwright storageState with a logged-in session');
   if (setupProject) set('app.auth.setup_command', setupProject);
   if (credVars.length) set('app.auth.credential_env', credVars, 'env var NAMES only');
-  if (otherServices.length) proposal['app.services'] = { v: otherServices.map((s) => ({ name: s.name, healthcheck: `http://localhost:${s.ports[0]}/` })), comment: 'from docker-compose; adjust the paths' };
+  const svcList = otherServices.filter((s) => `http://localhost:${s.ports[0]}/${s.path}` !== proposedHealth);
+  if (svcList.length) proposal['app.services'] = { v: svcList.map((s) => ({ name: s.name, healthcheck: `http://localhost:${s.ports[0]}/${s.path}` })), comment: svcList.some((s) => !s.path) ? 'from docker-compose; set a path that answers 2xx where it is "/"' : 'from docker-compose + each app\'s main.ts' };
   if (kinds.includes('web') || kinds.includes('mobile')) {
     const extra = viewports.filter((v) => !(cfg.responsive.viewports || []).includes(v));
     set('responsive.viewports', viewports, extra.length ? `includes widths repeated in repo rules: ${extra.join(', ')}` : null);
@@ -565,8 +614,33 @@ if (flag('init')) {
     }
     return [`${pad}${k}:`, ...emit(val, ind + 2)];
   });
+  if (flag('merge') && repoConfigPath) {
+    // Insert each missing key into the existing text, under its deepest existing parent block.
+    const lines = read(repoConfigPath).replace(/\s+$/, '').split('\n');
+    const findBlock = (pathKeys) => { // returns { line, indent, end } of the block for pathKeys, or null
+      let from = 0; let to = lines.length; let indent = -2; let found = null;
+      for (const k of pathKeys) {
+        const want = indent + 2; found = null;
+        for (let li = from; li < to; li++) { const m = lines[li].match(/^( *)([^\s#:][^:]*?):(\s|$)/); if (m && m[1].length === want && m[2].replace(/^["']|["']$/g, '') === k) { found = li; break; } }
+        if (found === null) return null;
+        let end = found + 1; while (end < to && (lines[end].trim() === '' || lines[end].trim().startsWith('#') || lines[end].match(/^ */)[0].length > want)) end++;
+        while (end > found + 1 && lines[end - 1].trim() === '') end--;
+        from = found + 1; to = end; indent = want;
+      }
+      return { line: found, indent, end: to };
+    };
+    for (const p of keys) {
+      const parts = p.split('.'); let depth = parts.length - 1; let block = null;
+      while (depth > 0 && !(block = findBlock(parts.slice(0, depth)))) depth--;
+      const sub = {}; let o = sub; parts.slice(depth, -1).forEach((k) => { o[k] = o[k] || {}; o = o[k]; }); o[parts[parts.length - 1]] = proposal[p];
+      const text = emit(sub, depth > 0 ? block.indent + 2 : 0);
+      if (depth > 0) lines.splice(block.end, 0, ...text); else lines.push('', ...text);
+    }
+    process.stdout.write(`${lines.join('\n')}\n`);
+    process.exit(0);
+  }
   const header = repoConfigPath
-    ? [`# Keys missing from ${repoConfigPath} (existing keys are kept as they are). Append the ones you want.`]
+    ? [`# Keys missing from ${repoConfigPath}. Do NOT append this block as-is (sections would repeat): run with --init --merge to get the full file with these keys inserted, keeping yours and your comments.`]
     : ['# bug-hunt config for this repo (share it with the team). Every key is optional; defaults live in the skill\'s config/defaults.yaml.'];
   header.push(`# Detected: ${kinds.join(', ') || 'no known stack'}${hasNybo ? ' + nybo' : ''}${workspaces.length ? ` · workspaces: ${workspaces.join(', ')}` : ''}${devPort ? ` · dev port ${devPort}` : ''}${pwCfgFile ? ` · ${pwCfgFile}` : ''}`);
   process.stdout.write(`${[...header, ...(keys.length ? emit(tree, 0) : ['# nothing to add'])].join('\n')}\n`);
@@ -585,6 +659,6 @@ console.log(JSON.stringify({
   rule_files: ruleFiles.slice(0, 200),
   responsive: { viewports, min_touch_target_px: cfg.responsive.min_touch_target_px, tailwindScreens, cssBreakpoints, rules: responsiveRules.slice(0, 60).map(({ rank, ...r }) => r) },
   design, mobile: { small_ios_pt: cfg.mobile.small_ios_pt, small_android_dp: cfg.mobile.small_android_dp },
-  environment: { database, app: { healthcheck, base_url: cfg.app.base_url || null, up: appUp, isolated: !!cfg.app.isolated, services, auth, browser }, probeDirs, hasNybo, config_changed_in_diff: configChangedInDiff },
+  environment: { database, app: { healthcheck: safeHealth, base_url: plainUrl(cfg.app.base_url) ? cfg.app.base_url : null, up: appUp, isolated: !!cfg.app.isolated, services, auth, browser }, probeDirs, hasNybo, config_changed_in_diff: configChangedInDiff },
   code_files_changed: codeChanged.length, categories, batches, warnings,
 }, null, 2));

@@ -165,7 +165,7 @@ A fix to a weighted-average cost engine (8 files, 4 of code). Two batches (money
 ## Development
 
 ```bash
-node --test plugins/bug-hunt/skills/bug-hunt/scripts/test/profile.test.js   # 24 tests: stacks, monorepos, Nx, diff
+node --test plugins/bug-hunt/skills/bug-hunt/scripts/test/profile.test.js   # 33 tests: stacks, monorepos, Nx, diff
                                                                             # selection, config errors, design, auth,
                                                                             # services, --init, shell-injection payloads
 claude plugin validate .
