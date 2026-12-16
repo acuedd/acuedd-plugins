@@ -8,7 +8,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const { loadConfig, readEnv } = require('./lib/config');
 
 const args = process.argv.slice(2);
@@ -16,8 +16,14 @@ const opt = (k) => { const i = args.indexOf(`--${k}`); return i >= 0 ? args[i + 
 const flag = (k) => args.includes(`--${k}`);
 const skillDir = path.resolve(__dirname, '..');
 const startDir = opt('repo') ? path.resolve(opt('repo')) : process.cwd();
-const root = (() => { try { return execSync('git rev-parse --show-toplevel', { cwd: startDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return startDir; } })();
-const sh = (c) => { try { return execSync(c, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }).trim(); } catch { return ''; } };
+// No shell anywhere: every external command runs with execFileSync and an argument array, so values coming
+// from config files, spec metadata, PR data or CLI flags can never be interpreted as shell syntax.
+const run = (cmd, argv, cwd) => { try { return execFileSync(cmd, argv, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 256 * 1024 * 1024 }).trim(); } catch { return ''; } };
+const root = run('git', ['rev-parse', '--show-toplevel'], startDir) || startDir;
+const git = (...a) => run('git', a, root);
+// A ref we accept from outside: no leading dash (option injection), no whitespace/control chars, git-valid.
+const safeRef = (r) => typeof r === 'string' && /^[A-Za-z0-9._\/@{}~^-]+$/.test(r) && !r.startsWith('-') && !r.includes('..');
+const refExists = (r) => safeRef(r) && !!git('rev-parse', '--verify', '-q', '--end-of-options', `${r}^{commit}`);
 const network = !flag('no-network');
 const exists = (p) => fs.existsSync(path.join(root, p));
 const read = (p) => { try { return fs.readFileSync(path.join(root, p), 'utf8'); } catch { return ''; } };
@@ -62,41 +68,47 @@ if (!spec && opt('pr')) spec = { adapter: 'github-pr', name: `pr-${prNum}`, dir:
 // ---------- 2. Diff ----------
 let base = opt('base'); let head = opt('head'); let diffSource = 'args';
 if ((!base || !head) && prNum && network) {
-  const j = sh(`gh pr view ${prNum} --json state,mergeCommit,baseRefName,headRefName,headRefOid,body`);
+  const j = /^\d+$/.test(String(prNum)) ? run('gh', ['pr', 'view', String(prNum), '--json', 'state,mergeCommit,baseRefName,headRefName,headRefOid,body'], root) : '';
   if (j) {
     const pr = JSON.parse(j);
     if (spec && spec.adapter === 'github-pr') spec.pr_body = (pr.body || '').slice(0, 20000);
     if (pr.state === 'MERGED' && pr.mergeCommit) {
       const mc = pr.mergeCommit.oid;
-      if (!sh(`git cat-file -t ${mc}`)) sh(`git fetch -q origin ${mc}`);
-      const parents = sh(`git rev-list --parents -n 1 ${mc}`).split(' ');
-      if (parents.length > 2) { head = head || parents[2]; base = base || sh(`git merge-base ${parents[1]} ${parents[2]}`); }
+      if (!/^[0-9a-f]{7,64}$/.test(mc)) throw new Error('unexpected merge commit id from gh');
+      if (!git('cat-file', '-t', mc)) git('fetch', '-q', 'origin', mc);
+      const parents = git('rev-list', '--parents', '-n', '1', mc).split(' ');
+      if (parents.length > 2) { head = head || parents[2]; base = base || git('merge-base', parents[1], parents[2]); }
       else { head = head || mc; base = base || `${mc}^`; }
       diffSource = `PR #${prNum} (merged ${mc.slice(0, 9)})`;
     } else {
-      sh(`git fetch -q origin ${pr.baseRefName} ${pr.headRefName}`);
-      head = head || pr.headRefOid; base = base || sh(`git merge-base origin/${pr.baseRefName} ${pr.headRefOid}`);
+      // Branch names from a fork are attacker-controlled: only used as validated refs, never in a shell.
+      if (safeRef(pr.baseRefName)) git('fetch', '-q', 'origin', '--end-of-options', pr.baseRefName);
+      if (/^[0-9a-f]{7,64}$/.test(pr.headRefOid) && !git('cat-file', '-t', pr.headRefOid)) git('fetch', '-q', 'origin', `pull/${prNum}/head`);
+      head = head || pr.headRefOid;
+      base = base || (safeRef(pr.baseRefName) ? git('merge-base', `origin/${pr.baseRefName}`, pr.headRefOid) : '');
       diffSource = `PR #${prNum} (${pr.state.toLowerCase()})`;
     }
   } else warnings.push(`gh could not read PR #${prNum} (no access or not authenticated)`);
 }
-const defBranch = () => ['origin/develop', 'origin/main', 'origin/master', 'develop', 'main', 'master'].find((r) => sh(`git rev-parse --verify -q ${r}`));
+const defBranch = () => ['origin/develop', 'origin/main', 'origin/master', 'develop', 'main', 'master'].find(refExists);
 if ((!base || !head) && spec && spec.branch) {
-  const b = sh(`git rev-parse --verify -q ${spec.branch}`) ? spec.branch : (sh(`git rev-parse --verify -q origin/${spec.branch}`) ? `origin/${spec.branch}` : null);
+  if (!safeRef(spec.branch)) warnings.push(`spec branch "${String(spec.branch).slice(0, 80)}" is not a valid ref; ignored`);
+  const b = !safeRef(spec.branch) ? null : refExists(spec.branch) ? spec.branch : (refExists(`origin/${spec.branch}`) ? `origin/${spec.branch}` : null);
   const d = defBranch();
-  if (b && d) { head = head || b; base = base || sh(`git merge-base ${d} ${b}`); diffSource = `branch ${b} vs ${d}`; }
+  if (b && d) { head = head || b; base = base || git('merge-base', d, b); diffSource = `branch ${b} vs ${d}`; }
 }
 if (!base || !head) {
   const d = defBranch();
-  head = head || 'HEAD'; base = base || (d ? sh(`git merge-base ${d} HEAD`) : '') || 'HEAD~1';
+  head = head || 'HEAD'; base = base || (d ? git('merge-base', d, 'HEAD') : '') || 'HEAD~1';
   if (diffSource === 'args') diffSource = opt('base') ? `args ${base}..${head}` : `HEAD vs ${d || 'HEAD~1'} (no spec/PR)`;
 }
-const changed = sh(`git diff --name-only ${base} ${head}`).split('\n').filter(Boolean);
-const diffText = sh(`git diff ${base} ${head} -- . ':(exclude)*.lock' ':(exclude)*lock.json' ':(exclude)*.snap'`);
+for (const [k, v] of [['base', base], ['head', head]]) if (!safeRef(v)) { warnings.push(`--${k} "${String(v).slice(0, 80)}" is not a valid ref; diff skipped`); base = head = null; }
+const changed = base && head ? git('diff', '--name-only', '--end-of-options', base, head).split('\n').filter(Boolean) : [];
+const diffText = base && head ? git('diff', '--end-of-options', base, head, '--', '.', ':(exclude)*.lock', ':(exclude)*lock.json', ':(exclude)*.snap') : '';
 if (!changed.length) warnings.push('empty diff: check --base/--head or the spec branch/PR');
 
 // ---------- 3. Packages and surfaces ----------
-const pkgFiles = sh(`git ls-files -co --exclude-standard -- '*package.json' 'pubspec.yaml' '*/pubspec.yaml' 'pyproject.toml' '*/pyproject.toml' 'requirements*.txt' 'go.mod' '*/go.mod' 'Gemfile' 'pom.xml' 'build.gradle*' '*/build.gradle*' '*.csproj' 'capacitor.config.*' 'app.json'`)
+const pkgFiles = git('ls-files', '-co', '--exclude-standard', '--', '*package.json', 'pubspec.yaml', '*/pubspec.yaml', 'pyproject.toml', '*/pyproject.toml', 'requirements*.txt', 'go.mod', '*/go.mod', 'Gemfile', 'pom.xml', 'build.gradle*', '*/build.gradle*', '*.csproj', 'capacitor.config.*', 'app.json')
   .split('\n').filter((f) => f && !f.includes('node_modules') && f.split('/').length <= 4);
 const has = (deps, re) => Object.keys(deps).some((d) => re.test(d));
 const packages = [];
@@ -138,7 +150,7 @@ for (const f of pkgFiles) {
   else if (f.endsWith('app.json') && /"expo"\s*:/.test(t)) { kinds.add('mobile'); fw.add('expo'); }
   if (kinds.size || tools.size || fw.size) packages.push({ dir, manifest: f, kinds: [...kinds], frameworks: [...fw], tools: [...tools] });
 }
-if (sh("git ls-files -co --exclude-standard -- '*.xcodeproj/project.pbxproj' | head -1")) packages.push({ dir: 'ios', manifest: 'xcodeproj', kinds: ['mobile'], frameworks: ['ios'], tools: ['xctest'] });
+if (git('ls-files', '-co', '--exclude-standard', '--', '*.xcodeproj/project.pbxproj')) packages.push({ dir: 'ios', manifest: 'xcodeproj', kinds: ['mobile'], frameworks: ['ios'], tools: ['xctest'] });
 
 // Merge kinds of all packages that share a dir (package.json + capacitor.config in the same folder, etc.).
 const kindsByDir = new Map();
@@ -163,7 +175,7 @@ if (hybrid && surfaces.web.length && !surfaces.mobile.length) surfaces.mobile.pu
 const webUiChanged = surfaces.web.filter((f) => UI.test(f));
 
 // ---------- 4. Repo rules (responsive / mobile) ----------
-const ruleFiles = [...new Set((cfg.rules_sources || []).flatMap((g) => sh(`git ls-files -co --exclude-standard -- ':(glob)${g}'`).split('\n').filter(Boolean)))];
+const ruleFiles = [...new Set((cfg.rules_sources || []).filter((g) => typeof g === 'string' && g && !g.startsWith('-')).flatMap((g) => git('ls-files', '-co', '--exclude-standard', '--', `:(glob)${g}`).split('\n').filter(Boolean)))];
 const VIEWPORT = /\b(2[89]\d|3[0-9]\d|4[0-3]\d|7[0-9]\d|8[0-3]\d|10[0-9]\d|12[0-9]\d|1[34][0-9]\d|19[0-9]\d)\s?px\b/g;
 // Words that mean layout / responsive (not API words like "truncated" fields).
 const RESP_WORDS = /\b(responsive|viewport|mobile[- ]first|breakpoint|media quer|desbord\w*|overflow-x|horizontal scroll|scroll horizontal|safe[- ]area|notch|touch target|tap target|objetivo t[aá]ctil|landscape|orientaci[oó]n horizontal|font scal\w*|dynamic type|text-overflow|ellipsis|texto truncado|se trunca)/i;
@@ -181,13 +193,13 @@ for (const f of ruleFiles) {
   });
 }
 let tailwindScreens = null;
-const twCfg = sh("git ls-files -co --exclude-standard -- 'tailwind.config.*' '*/tailwind.config.*' | head -1");
+const twCfg = git('ls-files', '-co', '--exclude-standard', '--', 'tailwind.config.*', '*/tailwind.config.*').split('\n')[0];
 if (twCfg) { const m = read(twCfg).match(/screens\s*:\s*\{([\s\S]*?)\}/); tailwindScreens = m ? m[1].replace(/\s+/g, ' ').trim() : 'v3 defaults (sm 640, md 768, lg 1024, xl 1280, 2xl 1536)'; }
 else if (packages.some((p) => p.frameworks.includes('tailwind'))) {
-  const v4 = sh(`git grep -h -E -- '--breakpoint-[a-z0-9]+:' -- '*.css' | head -10`).replace(/\s+/g, ' ').trim();
+  const v4 = git('grep', '-h', '-E', '-e', '--breakpoint-[a-z0-9]+:', '--', '*.css').split('\n').slice(0, 10).join(' ').replace(/\s+/g, ' ').trim();
   tailwindScreens = v4 ? `v4 @theme: ${v4}` : 'v4 defaults (sm 640, md 768, lg 1024, xl 1280, 2xl 1536)';
 }
-const cssBreakpoints = [...new Set((sh(`git grep -h -o -E '@media[^{]*\\(m(in|ax)-width:\\s*[0-9]+px' -- '*.css' '*.scss' '*.tsx' '*.vue' | head -400`).match(/[0-9]+px/g) || []))].slice(0, 20);
+const cssBreakpoints = [...new Set((git('grep', '-h', '-o', '-E', '-e', '@media[^{]*\\(m(in|ax)-width:\\s*[0-9]+px', '--', '*.css', '*.scss', '*.tsx', '*.vue').split('\n').slice(0, 400).join('\n').match(/[0-9]+px/g) || []))].slice(0, 20);
 const minMentions = cfg.responsive.rule_viewport_min_mentions || 2;
 const viewports = [...new Set([...(cfg.responsive.viewports || []), ...[...viewportsSeen.entries()].filter(([, c]) => c >= minMentions).map(([v]) => v)])].sort((a, b) => a - b);
 
@@ -294,6 +306,11 @@ if (!cfg.db.bootstrap) {
     break;
   }
 }
+// Values substituted into the repo's bootstrap/drop command must be inert.
+if (conn.port && !/^\d{1,5}$/.test(String(conn.port))) { warnings.push('DB port from the env file is not numeric; ignored'); conn.port = null; }
+if (conn.source && !/^[A-Za-z0-9_$-]+$/.test(conn.source)) { warnings.push('source DB name from the env file has unsafe characters; ignored'); conn.source = null; }
+if (conn.host && !/^[A-Za-z0-9_.:-]+$/.test(conn.host)) { warnings.push('DB host from the env file has unsafe characters; ignored'); conn.host = null; }
+if (conn.user && !/^[A-Za-z0-9_.@-]+$/.test(conn.user)) { warnings.push('DB user from the env file has unsafe characters; ignored'); conn.user = null; }
 const nameRe = new RegExp(cfg.db.name_pattern || '^[a-z0-9_]+$');
 const runId = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12);
 const suggestedDbName = `${cfg.db.disposable_prefix || 'drill_'}bh_${runId}`.toLowerCase().replace(/[^a-z0-9_]/g, '_');
@@ -310,9 +327,14 @@ if (needsDb && !database.bootstrap) warnings.push('database attacks selected but
 const stackYaml = read('.nybo/foundation/stack.yaml');
 const healthcheck = cfg.app.healthcheck || (stackYaml.match(/healthcheck:\s*['"]?([^\n'"]+)/) || [])[1] || null;
 let appUp = null;
-if (healthcheck && /^https?:\/\//.test(healthcheck) && network) appUp = sh(`curl -s -o /dev/null -m 3 -w '%{http_code}' '${healthcheck}'`).startsWith('2');
+if (healthcheck && !/^https?:\/\/[^\s'"`\\]+$/.test(healthcheck)) warnings.push('app.healthcheck is not a plain http(s) URL; ignored');
+else if (healthcheck && network) appUp = run('curl', ['-s', '-o', '/dev/null', '-m', '3', '-w', '%{http_code}', '--', healthcheck], root).startsWith('2');
+// The repo config defines shell commands (db.bootstrap/drop). If the change under attack edits it, those commands
+// come from the change itself: the orchestrator must show them and get the user's OK before running them.
+const configChangedInDiff = changed.some((f) => /^(\.bug-hunt\.ya?ml|\.claude\/bug-hunt\.yaml)$/.test(f));
+if (configChangedInDiff) warnings.push('the change under attack modifies the bug-hunt repo config: show db.bootstrap/db.drop to the user and get confirmation before running them');
 const handoff = cfg.handoff === 'auto' ? (hasNybo ? 'nybo-fix' : 'plain') : cfg.handoff;
-const probeDirs = sh(`git ls-files | grep -E '(^|/)(probes?|drills?)/' | sed -E 's#/[^/]+$##' | sort -u | head -5`).split('\n').filter(Boolean);
+const probeDirs = [...new Set(git('ls-files').split('\n').filter((f) => /(^|\/)(probes?|drills?)\//.test(f)).map((f) => f.replace(/\/[^/]+$/, '')))].sort().slice(0, 5);
 
 if (flag('init')) {
   // Proposed repo config: detected values filled in, unknowns as TODO comments.
@@ -352,6 +374,6 @@ console.log(JSON.stringify({
   packages, surfaces: Object.fromEntries(Object.entries(surfaces).map(([k, v]) => [k, v.length])), surface_files: surfaces,
   responsive: { viewports, min_touch_target_px: cfg.responsive.min_touch_target_px, tailwindScreens, cssBreakpoints, rules: responsiveRules },
   mobile: { small_ios_pt: cfg.mobile.small_ios_pt, small_android_dp: cfg.mobile.small_android_dp },
-  environment: { database, app: { healthcheck, base_url: cfg.app.base_url || null, up: appUp }, probeDirs, hasNybo },
+  environment: { database, app: { healthcheck, base_url: cfg.app.base_url || null, up: appUp }, probeDirs, hasNybo, config_changed_in_diff: configChangedInDiff },
   code_files_changed: changed.filter((f) => !TESTISH.test(f)).length, categories, batches, warnings,
 }, null, 2));

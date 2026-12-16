@@ -47,6 +47,9 @@ Report language: `config.language`; `auto` = the language the user is writing in
 - The code under attack must be `diff.head`: if `git merge-base --is-ancestor <head> HEAD` fails, create a
   throwaway worktree (`git worktree add --detach "$TMP/wt" <head>`, symlink dependencies from the main checkout when
   the lockfile did not change) and give that path to the agents. Never switch the user's branch, never stash.
+- **Trust check:** if `environment.config_changed_in_diff` is true, the change under attack edits the repo config
+  that defines shell commands: show `database.bootstrap` / `database.drop` to the user and run them only after an
+  explicit OK. Never run a repo command whose placeholders are null.
 - Database (only if `environment.database.needed`): run `database.bootstrap` with `{name}` =
   `database.suggested_name`, `{host,port,user,source}` from `database.connection` (password from the env file,
   never printed). If there is no bootstrap command, DB hypotheses will be `unproven`; say so. Batches sharing the DB

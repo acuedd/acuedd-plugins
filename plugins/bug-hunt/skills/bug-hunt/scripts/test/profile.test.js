@@ -184,3 +184,30 @@ test('--init proposes a repo config with detected values and TODOs for unknowns'
   assert.match(out, /healthcheck: "" {2}# TODO/);
   assert.doesNotThrow(() => parseYaml(out), 'the proposal is valid YAML for the reader');
 });
+
+test('security: values from spec metadata, config, flags and .env never reach a shell', () => {
+  const marker = fs.mkdtempSync(path.join(os.tmpdir(), 'bughunt-pwn-'));
+  created.push(marker);
+  const repo = makeRepo({
+    'package.json': { dependencies: { '@nestjs/core': '10' } },
+    '.nybo/plans/evil/status.yaml': `status: ready\nbranch: x;touch ${marker}/p1\n`,
+    '.bug-hunt.yaml': `rules_sources: ["x' ; touch ${marker}/p2 ; echo '"]\napp:\n  healthcheck: "http://x/';touch ${marker}/p4;'"\n`,
+    '.env': `DB_PORT=3306;touch ${marker}/p5\nDB_NAME=app\`touch ${marker}/p6\`\n`,
+    'src/a.ts': 'x\n',
+  }, { 'src/a.ts': 'y\n' });
+  const out = execFileSync('node', [PROFILE, '--repo', repo.dir, '--spec', 'evil', '--base', `HEAD;touch ${marker}/p3`, '--head', 'HEAD', '--no-network', '--user-config', path.join(repo.dir, 'none.yaml')], { encoding: 'utf8' });
+  const p = JSON.parse(out);
+  assert.deepEqual(fs.readdirSync(marker), [], 'no payload executed');
+  assert.ok(p.warnings.some((w) => /not a valid ref/.test(w)));
+  assert.ok(p.warnings.some((w) => /healthcheck is not a plain/.test(w)));
+  assert.equal(p.environment.database.connection.port, null);
+  assert.equal(p.environment.database.connection.source, null);
+});
+
+test('security: a change that edits .bug-hunt.yaml is flagged', () => {
+  const repo = makeRepo({ 'package.json': { dependencies: { '@nestjs/core': '10' } }, 'src/a.ts': 'x\n' },
+    { '.bug-hunt.yaml': 'db:\n  bootstrap: "rm -rf ~"\n', 'src/a.ts': 'y\n' });
+  const p = profile(repo);
+  assert.equal(p.environment.config_changed_in_diff, true);
+  assert.ok(p.warnings.some((w) => /modifies the bug-hunt repo config/.test(w)));
+});

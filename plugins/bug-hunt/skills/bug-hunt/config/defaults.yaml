@@ -42,8 +42,9 @@ mobile:
 db:
   disposable_prefix: "drill_"
   name_pattern: "^[a-z0-9_]+$"
-  # Commands to create / drop a disposable database. {name}, {host}, {port}, {user}, {password}, {source} are
-  # replaced. Leave empty to let bug-hunt detect a repo probe with --bootstrap, or skip database probes.
+  # Commands to create / drop a disposable database. {name}, {host}, {port}, {user}, {source} are replaced (values
+  # are validated). There is no {password} placeholder: passwords never go on a command line — the command must
+  # read them from the env file itself. Leave empty to let bug-hunt detect a repo probe with --bootstrap.
   bootstrap: ""
   drop: ""
   # File with connection settings (DB_HOST/DB_PORT/DB_USER/DB_PASSWORD/DB_NAME or DATABASE_URL).
