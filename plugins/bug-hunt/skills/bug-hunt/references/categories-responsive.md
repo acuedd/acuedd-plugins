@@ -1,5 +1,8 @@
 # Responsive catalog (web)
 
+Design tokens, component library and contrast are attacked in `categories-design.md` (category
+`design-conformance`); this catalog is about layout across viewports.
+
 ## Where the rules come from (in priority order)
 1. `profile.responsive.rules`: lines from the repo's own rules (`rules_sources` in the config: agent memory,
    `.claude/rules/`, `.cursor/rules/`, `CLAUDE.md`/`AGENTS.md`, copilot instructions, docs) that mention viewports,
@@ -22,7 +25,8 @@
 - Print output if the view has a printed version.
 
 ## How to test
-- App up and Playwright (or the agent's browser) available: open the view from the screen that opens it (no test
-  harness shortcuts), measure with `page.evaluate`, save a screenshot per viewport in the evidence folder.
+- App up and Playwright (or the agent's browser) available: log in with the profile's `auth.storage_state` if the view
+  needs a session, open the view from the screen that opens it (no test harness shortcuts, read-only unless
+  `isolated`), measure with `page.evaluate`, save a screenshot per viewport in the evidence folder.
 - App not up: only "static" findings (CSS/classes that guarantee the defect, e.g. a fixed width larger than the
   smallest viewport). A static finding needs the concrete calculation; without it, it is `unproven`.

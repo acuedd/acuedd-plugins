@@ -15,12 +15,18 @@ is a bug. A probe that passes refutes the hypothesis (report it as `refuted`, ne
    with `db.disposable_prefix`). Never write to the development database, never `reset`, never run non-idempotent
    seeds. If the repo has committed probes (`environment.probeDirs`), reuse their pattern (runner, helpers, tenant
    seeding, cleanup) before inventing one. When several batches share the DB, each seeds its own tenant / id range.
-4. **Servers:** nothing is started or restarted. HTTP/browser probes only if `environment.app.up` is true. Otherwise
-   the hypothesis is `unproven` with the reason, and you try to prove the same rule one level lower
-   (handler / service / pure function).
-5. **Bounded:** every command has a timeout; never the full suite; target the probe file. In zsh pass file lists via
+4. **Servers:** nothing is started or restarted. HTTP/browser probes only if `environment.app.up` is true (and the
+   services the flow needs are up). Otherwise the hypothesis is `unproven` with the reason, and you try to prove the
+   same rule one level lower (handler / service / pure function).
+5. **Isolation:** unless `environment.app.isolated` is true, the running app writes to the developer's database, so
+   HTTP and browser probes are **read-only**: GET requests, navigation, measuring, screenshots. No POST/PUT/PATCH/
+   DELETE and no form submit that persists. Write scenarios run against the disposable DB at handler/service level.
+6. **Auth:** log in only through what the profile gives: the Playwright `storage_state` file, or credentials read from
+   the env var NAMES in `auth.credential_env` / `auth.api_token_env` inside the probe (`process.env.X`). Never print,
+   log, screenshot or copy credential values; never hardcode them in a probe.
+7. **Bounded:** every command has a timeout; never the full suite; target the probe file. In zsh pass file lists via
    `xargs`.
-6. **Reproducible:** a finding stores the exact command (`repro`) the verifier will rerun, and expected vs actual
+8. **Reproducible:** a finding stores the exact command (`repro`) the verifier will rerun, and expected vs actual
    with concrete values.
 
 ## By surface
@@ -40,6 +46,6 @@ Only when a probe is impossible here (no DB, app or simulator). It needs the ful
 file:line; its best verdict is `unproven` ("verify locally"), never confirmed.
 
 ## Cleanup
-When done, the hunter copies each probe to `<evidence>/probes/` and deletes ONLY its own `<batch>--*` files (never
+When done, the hunter copies each probe to the probes folder (`EVIDENCE/probes/`) and deletes ONLY its own `<batch>--*` files (never
 the probe folder: another batch may still be running). The orchestrator removes the folders after all agents
 finish, and drops the disposable DB with `db.drop`.

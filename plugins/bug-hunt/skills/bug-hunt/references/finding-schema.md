@@ -2,7 +2,11 @@
 
 Keys stay in English; free-text values use the report language from the config.
 
-## Hunter file: `<evidence>/<run>/hunt-<batch>.yaml`
+`EVIDENCE` = `evidence.run_dir` from the profile (e.g. `.bug-hunt/202612161730` or
+`<spec>/evidence/bug-hunt/202612161730`). Every path inside the YAML files (`probe_copy`, screenshots) is relative to
+`EVIDENCE`; `probe` is relative to the repo root.
+
+## Hunter file: `EVIDENCE/hunt-<batch>.yaml`
 ```yaml
 batch: backend-data
 categories: [money-stock-invariants, tenancy-isolation]
@@ -14,6 +18,7 @@ hypotheses:
     title: "Return after two purchases leaves onHand × average ≠ Σ ledger value"
     motivated_by: "spec.md § Expected (INV-04) + weighted-average-calculator.ts:88"
     surface: backend                    # backend | web | web-ui | mobile
+    rule: ""                            # design-conformance: the rule/token/contract line broken (file:line)
     status: confirmed                   # confirmed | refuted | unproven | blocked
     severity: major                     # blocker | major | minor   (confirmed / unproven only)
     probe: libs/domain/src/entities/inventory/__bughunt__/backend-data--money-reentry.bughunt.spec.ts
@@ -30,11 +35,11 @@ Severity:
 - **major:** wrong result shown or persisted, broken invariant, main flow broken on a supported viewport/platform.
 - **minor:** rare edge with bounded impact, wrong UI message/state without data loss.
 
-## Verifier file: `<evidence>/<run>/verify-<batch>.yaml`
+## Verifier file: `EVIDENCE/verify-<batch>.yaml`
 ```yaml
 verdicts:
   - id: H-backend-data-01
-    verdict: CONFIRMED                  # CONFIRMED | REJECTED | NEEDS-HUMAN
+    verdict: CONFIRMED                  # CONFIRMED | REJECTED | NEEDS-HUMAN | OVERTURNED (refuted that was wrong)
     rerun_exit: 1
     failed_where: "backend-data--money-reentry.bughunt.spec.ts:41 expect(avg).toBe(84.4048)"
     check_expectation: "the assertion encodes INV-04 as spec.md § Expected states it"
@@ -44,7 +49,7 @@ verdicts:
     severity: major
 ```
 
-## Final report: `<evidence>/<run>/report.yaml` and `report.md`
+## Final report: `EVIDENCE/report.yaml` and `EVIDENCE/report.md`
 `report.yaml`: merged findings with the final verdict (CONFIRMED | NEEDS-HUMAN | REJECTED | DISMISSED with
 `decision`); duplicates merged with `from: [ids]`. `report.md`: tables for humans — Confirmed (with repro), Needs
 human, Verify locally (unproven), Refuted (one line each), cost.

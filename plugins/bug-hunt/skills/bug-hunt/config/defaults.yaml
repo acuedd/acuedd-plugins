@@ -1,5 +1,5 @@
 # bug-hunt defaults. Layering (later wins): this file < ~/.config/bug-hunt/config.yaml < <repo>/.bug-hunt.yaml
-# Every key is optional in the user and repo files.
+# Every key is optional in the user and repo files. Run `/bug-hunt --init` to get a proposal for a repo.
 
 # Report language: auto = the language the user is writing in; or a code such as es, en, pt.
 language: auto
@@ -9,23 +9,28 @@ budgets:
   hunter_tool_calls: 40
   verifier_minutes: 10
   verifier_tool_calls: 30
+  # Ceiling for the whole run; the profile raises it if the per-agent budgets need more.
   run_max_minutes: 35
+  # --deep multiplies hunter AND verifier budgets.
   deep_multiplier: 1.5
   max_batches: 4
+  # The watchdog stops an agent this many minutes after its own budget ends.
+  watchdog_grace_minutes: 5
 
 models:
   hunter: sonnet
   verifier: sonnet
 
-# Where repo rules live (responsive, conventions, gotchas). Globs, relative to the repo root.
+# Where repo rules live (conventions, gotchas, responsive rules). Globs relative to the repo root; earlier entries
+# rank higher when rule lines are capped.
 rules_sources:
-  - ".nybo/memory/**/*.md"
   - ".claude/rules/**"
   - ".cursor/rules/**"
-  - ".github/copilot-instructions.md"
+  - ".nybo/memory/**/*.md"
   - "CLAUDE.md"
   - "AGENTS.md"
   - "**/CLAUDE.md"
+  - ".github/copilot-instructions.md"
   - "docs/**/*.md"
   - "z-docs/**/*.md"
 
@@ -39,21 +44,62 @@ mobile:
   small_ios_pt: "320x568"
   small_android_dp: "360x640"
 
+# Design rules the UI must conform to (web-ui / mobile batches, category design-conformance).
+design:
+  # Design docs and contracts (nybo /nybo-design contracts are picked up automatically).
+  sources:
+    - "DESIGN.md"
+    - "**/DESIGN.md"
+    - "design/**/*.md"
+    - "docs/design/**/*.md"
+    - "**/design.spec.json"
+  # Token files (colours, spacing, type). Globs.
+  tokens:
+    - "**/*tokens*.css"
+    - "**/*tokens*.json"
+    - "**/*tokens*.ts"
+  # WCAG 2.x contrast: normal text / large text (≥ 24 px, or ≥ 18.66 px bold).
+  contrast_min: 4.5
+  contrast_large_min: 3
+  # e.g. "shadcn/ui (src/components/ui)", "@mui/material"; empty = detected from dependencies.
+  component_library: ""
+  spacing_scale: []
+  typography_scale: []
+  # Free-text rules, e.g. "Buttons use <Button> from src/components/ui, never a raw <button>".
+  rules: []
+
 db:
   disposable_prefix: "drill_"
   name_pattern: "^[a-z0-9_]+$"
-  # Commands to create / drop a disposable database. {name}, {host}, {port}, {user}, {source} are replaced (values
-  # are validated). There is no {password} placeholder: passwords never go on a command line — the command must
-  # read them from the env file itself. Leave empty to let bug-hunt detect a repo probe with --bootstrap.
+  # Commands to create / drop / seed a disposable database. {name}, {host}, {port}, {user}, {source} are replaced
+  # (values are validated). There is no {password} placeholder: passwords never go on a command line — the command
+  # must read them from the env file itself. Empty bootstrap = detect a repo probe with --bootstrap, or no DB probes.
   bootstrap: ""
   drop: ""
+  seed: ""
   # File with connection settings (DB_HOST/DB_PORT/DB_USER/DB_PASSWORD/DB_NAME or DATABASE_URL).
   env_from: ".env"
 
 app:
-  # If this URL answers, HTTP and browser attacks are enabled. Empty = try the nybo stack.yaml healthcheck.
+  # If this URL answers 2xx, HTTP and browser attacks are enabled. Empty = nybo stack.yaml healthcheck, if any.
   healthcheck: ""
   base_url: ""
+  # true only if the running app talks to the DISPOSABLE database. false (default) = the app uses your dev
+  # database, so HTTP/browser probes must be read-only (no POST/PUT/PATCH/DELETE, no submits).
+  isolated: false
+  # Other services the flows need, each with its own healthcheck, e.g.
+  #   - name: api
+  #     healthcheck: "http://localhost:7101/docs"
+  services: []
+  auth:
+    # Playwright storageState file with a logged-in session (e.g. produced by an auth setup project).
+    storage_state: ""
+    # Command that creates storage_state (run only if the file is missing and the app is up).
+    setup_command: ""
+    # NAMES of env vars holding test credentials (values are never read into the profile).
+    credential_env: []
+    # NAME of an env var holding an API token for HTTP probes.
+    api_token_env: ""
 
 categories:
   disable: []
