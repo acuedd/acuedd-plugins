@@ -17,6 +17,33 @@ bugs usually live in what nobody wrote down: two concurrent requests on the same
 dialog that overflows at 375 px, a deep link opened without a session. `bug-hunt` goes looking for exactly that,
 time-boxed and with evidence.
 
+## What to expect (measured)
+
+Measured on 9 historical backend changes from a private multi-tenant codebase, using clean rooms (a 2-commit copy of
+each change, no later history) and blind judges (2026-12). Read it as a reviewer, not as a detector of one specific bug.
+
+- **What it confirms is almost always real.** After the verifier, 26 confirmed findings were judged 26/26 real or
+  minor-real by independent model judges (no human re-checked them). Before the verifier, 7 of 38 hunter claims were
+  design decisions the spec already declares, or a probe that proved nothing: the verifier is what keeps them out.
+- **About one serious defect per change.** 10 findings were judged serious (races that duplicate or lose money or
+  data, a field accepted but never stored, totals that double-count, a contract that silently drops input), found in
+  8 of the 9 changes, plus about two minor ones each (mostly `true` or `''` coerced to a number by a validator).
+- **It does not reliably find the exact bug your QA finds later.** Against 10 bugs that humans fixed after the merge
+  it found 1 and partly touched 3 more. Missing business invariants, unstated defaults and cross-module rules stay
+  mostly invisible: the plugin attacks what the diff and the spec make plausible.
+- **Longer instructions and extra mechanisms did not help.** Two later variants (stricter hunter rules, a
+  deterministic "input field never persisted" check) were measured the same way and found no more than this version,
+  so they were not published.
+
+Limits: 9 changes in total, one run per version, no database in the benchmark (concurrency proofs use in-memory
+doubles that mirror the real repository), classifications by model judges, and the same defect is sometimes reported
+by two batches. Treat the numbers as an order of magnitude. Use it after a build that touches money, stock, tenancy,
+concurrency, permissions or migrations, and review what the verifier confirms; it does not replace QA.
+
+> **Español:** medido en 9 cambios de backend reales con jueces ciegos: lo que el verificador confirma casi siempre
+> es real (26 de 26), con aproximadamente un defecto serio por cambio, pero no es un detector fiable del bug exacto
+> que QA encuentra después (1 de 10). Úsalo como revisor adversarial, no como sustituto de QA.
+
 ## What it covers
 
 The profile script detects the stack per package — monorepos and workspaces included (pnpm, turbo, Nx project executors, npm/yarn workspaces, any depth) — and classifies every changed file (tests and e2e specs, docs and generated files never count as code):

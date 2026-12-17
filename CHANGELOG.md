@@ -1,5 +1,8 @@
 # Changelog
 
+## bug-hunt 1.1.2 — 2026-12-16
+- Documentation only: README section "What to expect (measured)" with the results and limits of the blind benchmark.
+
 ## bug-hunt 1.1.1 — 2026-12-16
 - Git listings are NUL-separated (`-z`): paths with quotes, spaces or non-ASCII characters are exact.
 - The warning for an invalid spec branch says why (without echoing the value).
